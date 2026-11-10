@@ -35,6 +35,7 @@ class Protocol {
     Transport& transport_;
     std::uint8_t device_;
     std::uint8_t next_id_ = 1;
+    bool usable_ = true;
 public:
     Protocol(Transport& transport, std::uint8_t device) : transport_(transport), device_(device) {}
     Bytes call(std::uint8_t feature, std::uint8_t function, std::span<const std::uint8_t> args = {},
@@ -42,6 +43,8 @@ public:
                const std::atomic_bool* cancel = nullptr);
     std::uint8_t feature(std::uint16_t id);
 };
+Bytes read_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, std::uint16_t size);
+void write_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, const Bytes&);
 
 enum class Connection : std::uint8_t { wired = 1, wireless = 2 };
 struct Identity {
@@ -49,6 +52,7 @@ struct Identity {
     Bytes unit_id, model_id, firmware;
     bool operator==(const Identity&) const = default;
 };
+bool same_device(const Identity&, const Identity&);
 struct Capabilities {
     Bytes descriptor; // 0x8100 的完整 16 字节描述；未知格式仍保留供诊断。
     std::vector<std::uint16_t> dpi_values;
@@ -73,7 +77,7 @@ struct Layout {
     bool dpi_shift;
 };
 Layout layout(const Snapshot&);
-void validate_snapshot(const Snapshot&);
+void validate_snapshot(const Snapshot&, std::optional<std::uint16_t> damaged_sector = {});
 bool same_storage(const Snapshot&, const Snapshot&);
 std::vector<std::uint16_t> enabled_profiles(const Snapshot&);
 std::string describe_binding(std::span<const std::uint8_t>);
@@ -82,6 +86,7 @@ struct Action {
     ActionKind kind;
     std::uint16_t value = 0;
     std::uint8_t modifiers = 0;
+    bool operator==(const Action&) const = default;
 };
 struct DpiPatch {
     std::array<std::uint16_t, 5> values;
@@ -94,14 +99,18 @@ struct Patch {
     std::map<unsigned, Action> buttons; // 协议槽位，未完成物理核对前不得显示外壳按键名称。
 };
 Bytes apply_patch(const Snapshot&, const Patch&);
+Patch read_patch(const std::filesystem::path&);
 
 // 两种连接的稳定快照仅验证存储格式；物理布局和动作能力还须由实机核对记录授权。
 struct Evidence {
     Snapshot wired, wireless;
     std::vector<unsigned> verified_buttons;
-    std::vector<ActionKind> verified_actions;
-    void validate_for(const Snapshot&) const;
+    std::vector<Action> verified_actions;
+    bool physical_layout_verified = false;
+    void validate_for(const Snapshot&, std::optional<std::uint16_t> damaged_sector = {}) const;
 };
+Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
+                       const std::filesystem::path& acceptance);
 struct Device {
     virtual ~Device() = default;
     virtual Snapshot read() = 0;
@@ -125,11 +134,14 @@ class ConfigService {
     Device& device_;
     BackupStore& backups_;
     SaveResult transact(const Snapshot&, const Snapshot&, const Evidence&, std::uint16_t,
-                        bool allow_mode_switch, std::optional<std::uint8_t>);
+                        bool allow_mode_switch, std::optional<std::uint8_t>, bool restoring = false);
 public:
     ConfigService(Device& device, BackupStore& backups) : device_(device), backups_(backups) {}
+    // 每个设备串行调用。前置检查失败抛 Error；开始变更设备后的失败通过 SaveResult
+    // 区分持久化与激活状态。base 必须是用户编辑前的原始快照，不能传入已修改草稿。
     SaveResult save(const Snapshot& base, const Patch&, const Evidence&, bool allow_mode_switch = false,
                     std::optional<std::uint8_t> dpi_index = {});
+    // 显式恢复一个原始配置扇区，允许当前目标 CRC 损坏；不会重建目录或写其他存储区。
     SaveResult restore(const Snapshot& base, const Snapshot& backup, const Evidence&,
                        std::uint16_t sector, bool allow_mode_switch = false);
 };

@@ -12,6 +12,11 @@ profile field offsets and CRC convention were checked against libratbag commit
 The relevant upstream files carry the following permissive notice. This project
 does not include the libratbag runtime or its macro implementation.
 
+Device-information fields were also checked against Logitech's public HID++
+0x0003 v1 specification (notably the active-link PID in firmware reply bytes
+9–10): https://lekensteyn.nl/files/logitech/x0003_deviceinfo.html .
+The complete transport-specific data remains in local raw captures.
+
 Copyright 2015 Benjamin Tissoires <benjamin.tissoires@gmail.com>
 Copyright 2015 Red Hat, Inc
 

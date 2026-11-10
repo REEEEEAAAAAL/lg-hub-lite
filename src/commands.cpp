@@ -1,0 +1,83 @@
+#include "lgh/core.hpp"
+#include <fstream>
+#include <sstream>
+#include <set>
+
+namespace lgh {
+namespace {
+unsigned number(std::istream& stream, unsigned max) {
+    std::string token;
+    require(static_cast<bool>(stream >> token), "Missing numeric field");
+    require(!token.empty() && token.find_first_not_of("0123456789") == std::string::npos, "Numbers must be decimal integers");
+    std::size_t end = 0;
+    auto value = std::stoul(token, &end);
+    require(end == token.size() && value <= max, "Numeric field outside range");
+    return static_cast<unsigned>(value);
+}
+Action action(std::istream& stream) {
+    std::string kind; require(static_cast<bool>(stream >> kind), "Missing action kind");
+    ActionKind type;
+    if (kind == "mouse") type = ActionKind::mouse;
+    else if (kind == "key") type = ActionKind::key;
+    else if (kind == "media") type = ActionKind::media;
+    else if (kind == "special") type = ActionKind::special;
+    else if (kind == "disabled") type = ActionKind::disabled;
+    else throw Error(Errc::invalid, "Unsupported action kind");
+    auto value = static_cast<std::uint16_t>(number(stream, 65535));
+    auto modifiers = static_cast<std::uint8_t>(number(stream, 255));
+    return {type, value, modifiers};
+}
+template<class F> void lines(const std::filesystem::path& path, F&& parse) {
+    std::ifstream file(path, std::ios::binary);
+    require(file.good(), "Cannot open patch/acceptance file");
+    std::string line;
+    unsigned count = 0;
+    while (std::getline(file, line)) {
+        require(++count <= 256 && line.size() <= 512, "Patch/acceptance file too large");
+        auto comment = line.find('#');
+        if (comment != std::string::npos) line.resize(comment);
+        std::istringstream stream(line); std::string verb;
+        if (!(stream >> verb)) continue;
+        parse(verb, stream);
+        std::string extra; require(!(stream >> extra), "Unexpected extra field");
+    }
+    require(file.eof(), "Patch/acceptance read failed");
+}
+}
+Patch read_patch(const std::filesystem::path& path) {
+    Patch patch;
+    std::set<std::string> fields;
+    lines(path, [&](const std::string& verb, std::istream& stream) {
+        if (verb != "button") require(fields.insert(verb).second, "Duplicate patch field");
+        if (verb == "sector") patch.sector = static_cast<std::uint16_t>(number(stream, 16));
+        else if (verb == "rate") patch.rate_hz = number(stream, 1000);
+        else if (verb == "dpi") {
+            DpiPatch dpi{};
+            for (auto& value : dpi.values) value = static_cast<std::uint16_t>(number(stream, 65535));
+            dpi.default_index = static_cast<std::uint8_t>(number(stream, 4));
+            dpi.shift_index = static_cast<std::uint8_t>(number(stream, 4));
+            patch.dpi = dpi;
+        } else if (verb == "button") {
+            auto index = number(stream, 15);
+            require(patch.buttons.emplace(index, action(stream)).second, "Duplicate button patch");
+        } else throw Error(Errc::invalid, "Unknown patch field: " + verb);
+    });
+    require(fields.contains("sector") && patch.sector > 0, "Patch requires a target sector");
+    return patch;
+}
+Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
+                       const std::filesystem::path& acceptance) {
+    Evidence evidence;
+    evidence.wired = read_snapshot(wired); evidence.wireless = read_snapshot(wireless);
+    lines(acceptance, [&](const std::string& verb, std::istream& stream) {
+        if (verb == "layout-confirmed") {
+            require(!evidence.physical_layout_verified, "Duplicate layout confirmation");
+            evidence.physical_layout_verified = true;
+        } else if (verb == "button") evidence.verified_buttons.push_back(number(stream, 15));
+        else if (verb == "action") evidence.verified_actions.push_back(action(stream));
+        else throw Error(Errc::invalid, "Unknown acceptance field: " + verb);
+    });
+    evidence.validate_for(evidence.wired);
+    return evidence;
+}
+}

@@ -46,8 +46,9 @@ std::vector<std::uint16_t> enabled_profiles(const Snapshot& snapshot) {
     require(be16(directory, 4 * l.profiles) == 0xffff, "Missing profile directory terminator", Errc::unsupported);
     return enabled;
 }
-void validate_snapshot(const Snapshot& s) {
+void validate_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_sector) {
     const auto l = layout(s);
+    require(!damaged_sector || (*damaged_sector > 0 && *damaged_sector <= l.profiles), "Invalid damaged sector");
     require(s.identity.unit_id.size() == 4 && std::any_of(s.identity.unit_id.begin(), s.identity.unit_id.end(),
             [](auto b) { return b != 0 && b != 0xff; }), "Missing unique device identity", Errc::unsupported);
     require(s.identity.model_id.size() == 6 && !s.identity.firmware.empty(), "Incomplete device identity", Errc::unsupported);
@@ -57,13 +58,37 @@ void validate_snapshot(const Snapshot& s) {
     require(s.sectors.size() == static_cast<std::size_t>(l.profiles) + 1, "Incomplete snapshot");
     for (unsigned i = 0; i <= l.profiles; ++i) {
         auto found = s.sectors.find(static_cast<std::uint16_t>(i));
-        require(found != s.sectors.end() && found->second.size() == l.sector_size && valid_crc(found->second),
+        // 显式恢复允许目标配置 CRC 已损坏；其身份、长度、目录和其他扇区仍须有效。
+        require(found != s.sectors.end() && found->second.size() == l.sector_size &&
+                ((damaged_sector && *damaged_sector == i) || valid_crc(found->second)),
                 "Invalid or missing sector CRC", Errc::unsupported);
     }
     require(!enabled_profiles(s).empty(), "No enabled onboard profiles", Errc::unsupported);
 }
 bool same_storage(const Snapshot& a, const Snapshot& b) {
-    return a.identity == b.identity && a.caps == b.caps && a.sectors == b.sectors;
+    return same_device(a.identity, b.identity) && a.caps == b.caps && a.sectors == b.sectors;
+}
+bool same_device(const Identity& a, const Identity& b) {
+    if (a.name != b.name || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
+        a.firmware.empty() || a.firmware.size()!=b.firmware.size() || a.firmware.size()%16) return false;
+    for (std::size_t offset=0;offset<a.firmware.size();offset+=16) {
+        const auto& x=a.firmware; const auto& y=b.firmware;
+        const bool active_main=(x[offset]&15)==0 && (y[offset]&15)==0 && (x[offset+8]&1) && (y[offset+8]&1);
+        if (active_main) {
+            auto known_pid=[&](std::uint16_t pid) {
+                for(std::size_t i=0;i<6;i+=2) if(pid && be16(a.model_id,i)==pid) return true;
+                return false;
+            };
+            if (!known_pid(be16(x,offset+9)) || !known_pid(be16(y,offset+9))) return false;
+        }
+        for(std::size_t i=0;i<16;++i) {
+            // 0x0003 v1 的活动主固件 trPid (9..10) 随连接变化；两端 PID 必须属于
+            // 同一 modelId。版本、build、extraVer、非活动实体及原始快照仍完整比较/保留。
+            if(active_main && (i==9 || i==10)) continue;
+            if(x[offset+i]!=y[offset+i]) return false;
+        }
+    }
+    return true;
 }
 std::string describe_binding(std::span<const std::uint8_t> b) {
     require(b.size() == 4, "Invalid binding size");
@@ -84,7 +109,7 @@ static std::array<std::uint8_t, 4> encode(const Action& a) {
         return {0x80, 1, static_cast<std::uint8_t>(mask >> 8), static_cast<std::uint8_t>(mask)};
     }
     case ActionKind::key:
-        require(a.value >= 4 && a.value <= 0xe7, "Invalid keyboard HID usage");
+        require(a.value >= 4 && a.value <= 0xa4, "Unsupported keyboard HID usage");
         return {0x80, 2, a.modifiers, static_cast<std::uint8_t>(a.value)};
     case ActionKind::media:
         require(a.modifiers == 0 && (a.value == 0xb5 || a.value == 0xb6 || a.value == 0xb7 ||
@@ -135,6 +160,7 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     for (const auto& [index, action] : patch.buttons) {
         require(index < l.buttons, "Invalid protocol button slot");
         require(index != 0, "Original left button is protected");
+        require(action.kind != ActionKind::special || action.value != 7 || l.dpi_shift, "Device has no DPI Shift capability");
         auto data = encode(action);
         std::copy(data.begin(), data.end(), result.begin() + 32 + 4 * index);
     }
@@ -148,11 +174,12 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     seal(result);
     return result;
 }
-void Evidence::validate_for(const Snapshot& current) const {
-    validate_snapshot(wired); validate_snapshot(wireless); validate_snapshot(current);
+void Evidence::validate_for(const Snapshot& current, std::optional<std::uint16_t> damaged_sector) const {
+    require(physical_layout_verified, "Physical button layout acceptance is missing", Errc::unsupported);
+    validate_snapshot(wired); validate_snapshot(wireless); validate_snapshot(current, damaged_sector);
     require(wired.connection == Connection::wired && wireless.connection == Connection::wireless,
             "Both wired and wireless captures are required", Errc::unsupported);
     require(same_storage(wired, wireless), "Connection captures differ; repeat stable read-only validation", Errc::unsupported);
-    require(wired.identity == current.identity && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
+    require(same_device(wired.identity, current.identity) && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
 }
 }

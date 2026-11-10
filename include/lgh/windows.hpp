@@ -10,6 +10,7 @@ struct HidCollection {
 std::vector<HidCollection> enumerate_hid();
 std::unique_ptr<Transport> open_hid(const HidCollection&);
 class HidDevice : public Device {
+    std::shared_ptr<void> session_lock_;
     HidCollection collection_;
     std::uint8_t index_;
     std::unique_ptr<Transport> transport_;
@@ -25,4 +26,5 @@ public:
     void reconnect() override;
 };
 std::filesystem::path backup_directory();
+bool live_writes_enabled();
 }

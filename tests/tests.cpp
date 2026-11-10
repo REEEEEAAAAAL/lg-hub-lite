@@ -56,6 +56,184 @@ struct FakeTransport : Transport {
     Bytes response() const { auto r = sent; r[4] = 42; return r; }
 };
 using Test = std::pair<const char*, std::function<void()>>;
+struct FakeDevice : Device {
+    Snapshot state = sample();
+    unsigned reads=0, writes=0, activations=0, reconnects=0, checks=0;
+    std::vector<std::string> events;
+    std::function<void(FakeDevice&)> on_read, on_activate;
+    std::function<void(FakeDevice&,std::uint16_t,const Bytes&)> on_write;
+    std::function<bool(unsigned)> conflict;
+    bool reconnect_fails=false;
+    Snapshot read() override {
+        ++reads; events.push_back("read"); if(on_read) on_read(*this); return state;
+    }
+    void write_sector(std::uint16_t sector,const Bytes& data) override {
+        ++writes; events.push_back("write");
+        if(on_write) on_write(*this,sector,data); else state.sectors.at(sector)=data;
+    }
+    void activate(std::uint16_t sector,std::optional<std::uint8_t> index) override {
+        ++activations; events.push_back("activate");
+        if(on_activate) on_activate(*this);
+        state.mode=1; state.active_sector=static_cast<std::uint8_t>(sector);
+        if(index) state.dpi_index=*index;
+        state.rate_ms=state.sectors.at(sector)[0];
+        auto offset=3+2*state.dpi_index;
+        state.current_dpi=static_cast<std::uint16_t>(state.sectors.at(sector)[static_cast<std::size_t>(offset)] |
+                             (state.sectors.at(sector)[static_cast<std::size_t>(offset+1)]<<8));
+    }
+    bool conflicts_running() override { events.push_back("process-check"); return conflict ? conflict(++checks) : (++checks,false); }
+    void reconnect() override {
+        ++reconnects; events.push_back("reconnect");
+        if(reconnect_fails) throw Error(Errc::disconnected,"disconnected");
+    }
+};
+struct FakeBackup : BackupStore {
+    unsigned calls=0;
+    bool fail=false;
+    Snapshot saved;
+    std::function<void()> on_backup;
+    std::filesystem::path persist(const Snapshot& s) override {
+        ++calls; if(fail) throw Error(Errc::backup,"disk full"); saved=s;
+        if(on_backup) on_backup();
+        return "synthetic.lghbackup";
+    }
+};
+Evidence evidence(const Snapshot& s) {
+    Evidence e{s,s,{1,2,3,4,5,6,7,8,9,10},{{ActionKind::key,6,3}},true};
+    e.wired.connection=Connection::wired; e.wireless.connection=Connection::wireless; return e;
+}
+Patch rate_patch() { Patch p; p.sector=1; p.rate_hz=500; return p; }
+void service_tests(std::vector<Test>& tests) {
+    tests.push_back({"save backup precedes write readback precedes activation", [] {
+        FakeDevice d; FakeBackup b; ConfigService service(d,b); auto base=d.state;
+        b.on_backup=[&] { d.events.push_back("backup"); };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::success && b.calls==1 && b.saved==base && d.writes==1 && d.activations==1,"Save result");
+        auto backup=std::find(d.events.begin(),d.events.end(),"backup");
+        auto write=std::find(d.events.begin(),d.events.end(),"write");
+        auto activate=std::find(d.events.begin(),d.events.end(),"activate");
+        check(backup<write && write+1<activate && *(write+1)=="read","Transaction ordering");
+        for(unsigned i=0;i<=5;++i) if(i!=1) check(d.state.sectors.at(static_cast<std::uint16_t>(i))==base.sectors.at(static_cast<std::uint16_t>(i)),"Untargeted sector changed");
+    }});
+    tests.push_back({"save no-op has zero backup write and activation", [] {
+        FakeDevice d; FakeBackup b; ConfigService service(d,b); auto p=rate_patch(); p.rate_hz=1000;
+        check(service.save(d.state,p,evidence(d.state)).state==SaveState::unchanged,"No-op result");
+        check(b.calls==0 && d.writes==0 && d.activations==0,"No-op touched storage");
+    }});
+    tests.push_back({"backup failure prevents first device mutation", [] {
+        FakeDevice d; FakeBackup b; b.fail=true; ConfigService service(d,b);
+        rejects([&] { service.save(d.state,rate_patch(),evidence(d.state)); },Errc::backup);
+        check(d.writes==0 && d.activations==0,"Backup failure wrote device");
+    }});
+    tests.push_back({"external change before save blocks writes", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; d.state.sectors[2][100]^=1; seal(d.state.sectors[2]);
+        ConfigService service(d,b);
+        rejects([&] { service.save(base,rate_patch(),evidence(base)); },Errc::conflict);
+        check(d.writes==0 && b.calls==0,"Conflict wrote device");
+    }});
+    tests.push_back({"external change during backup blocks writes", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        b.on_backup=[&] { d.state.dpi_index=1; };
+        rejects([&] { service.save(base,rate_patch(),evidence(base)); },Errc::conflict);
+        check(d.writes==0,"Change during backup ignored");
+    }});
+    tests.push_back({"conflicting process before save and during backup", [] {
+        for(unsigned block:{1u,2u}) {
+            FakeDevice d; FakeBackup b; ConfigService service(d,b);
+            d.conflict=[=](unsigned n) { return n==block; };
+            rejects([&] { service.save(d.state,rate_patch(),evidence(d.state)); },Errc::conflict);
+            check(d.writes==0 && d.activations==0,"Conflict process wrote device");
+        }
+    }});
+    tests.push_back({"onboard mode requires explicit consent", [] {
+        FakeDevice d; FakeBackup b; d.state.mode=2; d.state.active_sector=0; ConfigService service(d,b); auto base=d.state;
+        rejects([&] { service.save(base,rate_patch(),evidence(base)); });
+        check(d.writes==0,"Mode consent bypass");
+        check(service.save(base,rate_patch(),evidence(base),true).state==SaveState::success,"Mode consent failed");
+    }});
+    tests.push_back({"partial write is uncertain and never retried", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_write=[](FakeDevice& dev,std::uint16_t sector,const Bytes& data) {
+            dev.state.sectors[sector][0]=data[0]; throw Error(Errc::timeout,"timeout");
+        };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::uncertain && d.writes==1 && d.activations==0 && d.reconnects==1,"Partial write handling");
+    }});
+    tests.push_back({"write timeout with intact original is failed", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_write=[](FakeDevice&,std::uint16_t,const Bytes&) { throw Error(Errc::timeout,"timeout"); };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::failed && d.writes==1 && d.activations==0,"Original state handling");
+    }});
+    tests.push_back({"lost commit response distinguishes persistence from activation", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_write=[](FakeDevice& dev,std::uint16_t sector,const Bytes& data) {
+            dev.state.sectors[sector]=data; throw Error(Errc::timeout,"lost commit reply");
+        };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::persisted_activation_failed && d.writes==1 && d.activations==0,"Lost commit response");
+    }});
+    tests.push_back({"disconnect after write remains uncertain", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b); d.reconnect_fails=true;
+        d.on_write=[](FakeDevice&,std::uint16_t,const Bytes&) { throw Error(Errc::disconnected,"unplugged"); };
+        check(service.save(base,rate_patch(),evidence(base)).state==SaveState::uncertain,"Disconnect result");
+        check(d.writes==1 && d.activations==0,"Disconnect retry");
+    }});
+    tests.push_back({"readback mismatch skips activation", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_read=[](FakeDevice& dev) { if(dev.reads==3) { dev.state.sectors[1][140]^=1; seal(dev.state.sectors[1]); } };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::uncertain && d.activations==0,"Readback mismatch accepted");
+    }});
+    tests.push_back({"readback timeout reconnects without replaying write", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_read=[](FakeDevice& dev) { if(dev.reads==3) throw Error(Errc::timeout,"timeout"); };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::persisted_activation_failed && d.reconnects==1 && d.writes==1 && d.activations==0,"Readback timeout");
+    }});
+    tests.push_back({"activation failure preserves persistence result", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        d.on_activate=[](FakeDevice&) { throw Error(Errc::protocol,"activation rejected"); };
+        auto r=service.save(base,rate_patch(),evidence(base));
+        check(r.state==SaveState::persisted_activation_failed && d.writes==1 && d.activations==1,"Activation failure");
+    }});
+    tests.push_back({"unverified physical slot or exact action is blocked", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b); auto e=evidence(base);
+        auto p=rate_patch(); p.buttons[1]={ActionKind::key,6,3}; e.verified_buttons.clear();
+        rejects([&] { service.save(base,p,e); },Errc::unsupported);
+        e=evidence(base); p.buttons[1].modifiers=4;
+        rejects([&] { service.save(base,p,e); },Errc::unsupported);
+        e=evidence(base); e.physical_layout_verified=false;
+        rejects([&] { service.save(base,rate_patch(),e); },Errc::unsupported);
+        check(d.writes==0 && d.reads==0,"Evidence gate performed I/O");
+    }});
+    tests.push_back({"save current DPI selection verifies runtime", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b);
+        auto r=service.save(base,rate_patch(),evidence(base),false,2);
+        check(r.state==SaveState::success && d.state.dpi_index==2 && d.state.current_dpi==2400,"Runtime DPI");
+    }});
+    tests.push_back({"restore backs up current bytes then restores original sector", [] {
+        FakeDevice d; FakeBackup b; auto original=d.state; d.state.sectors[1]=apply_patch(d.state,rate_patch());
+        auto base=d.state; ConfigService service(d,b);
+        auto r=service.restore(base,original,evidence(original),1);
+        check(r.state==SaveState::success && d.state.sectors==original.sectors && b.saved==base,"Restore pipeline");
+    }});
+    tests.push_back({"restore rejects another device CRC and missing left button", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; ConfigService service(d,b); auto other=base;
+        other.identity.unit_id[0]=9; rejects([&] { service.restore(base,other,evidence(base),1); });
+        other=base; other.sectors[1][100]^=1; rejects([&] { service.restore(base,other,evidence(base),1); },Errc::unsupported);
+        other=base; other.sectors[1][32]=0xff; seal(other.sectors[1]);
+        rejects([&] { service.restore(base,other,evidence(base),1); });
+        check(d.writes==0,"Invalid backup restored");
+    }});
+    tests.push_back({"explicit restore repairs partially written sector with invalid CRC", [] {
+        FakeDevice d; FakeBackup b; auto original=d.state;
+        d.state.sectors[1][0]=8; auto damaged=d.state; ConfigService service(d,b);
+        rejects([&] { service.save(damaged,rate_patch(),evidence(original)); },Errc::unsupported);
+        auto r=service.restore(damaged,original,evidence(original),1);
+        check(r.state==SaveState::success && d.state.sectors==original.sectors && b.saved==damaged,"Damaged sector recovery");
+    }});
+}
 }
 int main() {
     std::vector<Test> tests{
@@ -176,12 +354,118 @@ int main() {
             std::filesystem::remove(path);
         }},
         {"dual connection evidence verifies identity and geometry", [] {
-            auto s=sample(); Evidence e{s,s,{},{}}; e.wired.connection=Connection::wired;
+            auto s=sample(); Evidence e{s,s,{},{},true}; e.wired.connection=Connection::wired;
             e.validate_for(s); e.wired.identity.unit_id[0]=8;
             rejects([&] { e.validate_for(s); },Errc::unsupported);
             e.wired=s; rejects([&] { e.validate_for(s); },Errc::unsupported);
         }}
     };
+    service_tests(tests);
+    tests.push_back({"255 byte memory read overlaps final block correctly", [] {
+        auto bytes=sample().sectors.at(1); FakeTransport t; Protocol p(t,1); unsigned last=0;
+        t.on_send=[&](const Bytes& request) {
+            check(request[2]==9 && (request[3]>>4)==5 && be16(std::span(request).subspan(4),0)==1,"Memory read command");
+            auto offset=be16(std::span(request).subspan(4),2); last=offset;
+            check(static_cast<std::size_t>(offset)+16<=bytes.size(),"Read beyond sector");
+            auto reply=t.response(); std::copy_n(bytes.begin()+offset,16,reply.begin()+4); t.responses.push_back(reply);
+        };
+        check(read_memory_sector(p,9,1,255)==bytes && t.sends==16 && last==239,"Final read block");
+    }});
+    tests.push_back({"255 byte memory write exact length padding and commit order", [] {
+        auto bytes=sample().sectors.at(1); FakeTransport t; Protocol p(t,1); Bytes received;
+        t.on_send=[&](const Bytes& r) {
+            auto command=r[3]>>4;
+            if(t.sends==1) check(command==6 && be16(std::span(r).subspan(4),4)==255,"Write start length");
+            else if(t.sends<=17) { check(command==7,"Write chunk order"); received.insert(received.end(),r.begin()+4,r.end()); }
+            else check(t.sends==18 && command==8,"Commit order");
+            t.responses.push_back(t.response());
+        };
+        write_memory_sector(p,9,1,bytes);
+        check(t.sends==18 && received.size()==256 && received[255]==0,"Final write padding");
+        received.resize(255); check(received==bytes,"Write bytes");
+    }});
+    tests.push_back({"mid-chunk error stops write without commit or retry", [] {
+        FakeTransport t; Protocol p(t,1);
+        t.on_send=[&](const Bytes& r) {
+            if(t.sends==4) t.responses.push_back(Bytes{0x11,1,0xff,r[2],r[3],2,0});
+            else t.responses.push_back(t.response());
+        };
+        rejects([&] { write_memory_sector(p,9,1,sample().sectors.at(1)); },Errc::protocol);
+        check(t.sends==4,"Write continued after chunk error");
+    }});
+    tests.push_back({"patch parser rejects duplicate fields extra tokens and unknown commands", [] {
+        auto path=std::filesystem::temp_directory_path()/"lgh-tests-patch.txt";
+        auto write=[&](const char* text) { std::ofstream file(path); file<<text; };
+        write("sector 1\nrate 500\nbutton 1 key 6 3\n");
+        auto patch=read_patch(path); check(patch.sector==1 && patch.rate_hz==500 && patch.buttons.at(1).modifiers==3,"Patch parse");
+        write("sector 1\nsector 2\n"); rejects([&] { read_patch(path); });
+        write("sector 1 extra\n"); rejects([&] { read_patch(path); });
+        write("sector 1\nmacro 20\n"); rejects([&] { read_patch(path); });
+        write("sector -1\n"); rejects([&] { read_patch(path); });
+        std::filesystem::remove(path);
+    }});
+    tests.push_back({"file backup persists and reopens exact snapshot", [] {
+        auto root=std::filesystem::temp_directory_path()/"lgh-tests-backup";
+        FileBackups store(root); auto s=sample(); auto path=store.persist(s);
+        check(read_snapshot(path)==s,"File backup verification");
+        std::filesystem::remove(path); std::filesystem::remove(root);
+    }});
+    tests.push_back({"interrupted protocol session requires reconnect", [] {
+        FakeTransport t; Protocol p(t,1);
+        rejects([&] { p.call(7,2); },Errc::timeout);
+        rejects([&] { p.call(7,2); },Errc::disconnected);
+        check(t.sends==1,"Timed-out session reused");
+    }});
+    tests.push_back({"transport disconnect is propagated without retry", [] {
+        FakeTransport t; Protocol p(t,1);
+        t.on_send=[](const Bytes&) { throw Error(Errc::disconnected,"unplugged"); };
+        rejects([&] { p.call(7,2); },Errc::disconnected);
+        check(t.sends==1,"Disconnected request retried");
+    }});
+    tests.push_back({"acceptance parser requires dual capture and physical confirmation", [] {
+        auto root=std::filesystem::temp_directory_path()/"lgh-tests-acceptance";
+        std::filesystem::create_directories(root);
+        auto s=sample(); auto wired=s; wired.connection=Connection::wired;
+        write_snapshot(root/"wired",wired,false); write_snapshot(root/"wireless",s,false);
+        auto write=[&](const char* text) { std::ofstream file(root/"acceptance"); file<<text; };
+        write("layout-confirmed\nbutton 1\naction key 6 3\n");
+        auto e=read_evidence(root/"wired",root/"wireless",root/"acceptance");
+        check(e.verified_buttons==std::vector<unsigned>({1}) && e.verified_actions==std::vector<Action>({{ActionKind::key,6,3}}),"Acceptance parse");
+        write("button 1\n"); rejects([&] { read_evidence(root/"wired",root/"wireless",root/"acceptance"); },Errc::unsupported);
+        for(const auto* name:{"wired","wireless","acceptance"}) std::filesystem::remove(root/name);
+        std::filesystem::remove(root);
+    }});
+    tests.push_back({"combined patch changes only permitted fields and trailing CRC", [] {
+        auto s=sample(); Patch p=rate_patch(); p.dpi=DpiPatch{{100,150,3500,0,25600},2,1}; p.buttons[1]={ActionKind::key,6,3};
+        auto result=apply_patch(s,p);
+        for(std::size_t i=0;i<result.size();++i) {
+            bool permitted=i<=12 || (i>=36 && i<=39) || i>=result.size()-2;
+            if(!permitted) check(result[i]==s.sectors[1][i],"Non-target byte changed");
+        }
+        check(valid_crc(result),"Combined patch CRC");
+    }});
+    tests.push_back({"DPI Shift binding requires mechanical capability", [] {
+        auto s=sample(); s.caps.descriptor[9]=2; Patch p=rate_patch(); p.buttons[1]={ActionKind::special,7};
+        rejects([&] { apply_patch(s,p); });
+    }});
+    tests.push_back({"file backup fails when destination is not a directory", [] {
+        auto path=std::filesystem::temp_directory_path()/"lgh-tests-backup-obstacle";
+        { std::ofstream file(path); file<<"test"; }
+        FileBackups backups(path); rejects([&] { backups.persist(sample()); },Errc::backup);
+        std::filesystem::remove(path);
+    }});
+    tests.push_back({"firmware transport PID differs while version identity remains stable", [] {
+        auto a=sample(), b=a;
+        a.identity.firmware=Bytes(16,0); a.identity.firmware[8]=1; a.identity.firmware[9]=0x40; a.identity.firmware[10]=0x9f;
+        b.identity.firmware=a.identity.firmware; b.identity.firmware[9]=0xc0; b.identity.firmware[10]=0x98;
+        check(a!=b && same_storage(a,b),"Transport PID should not change firmware identity or raw snapshot equality");
+        b.identity.firmware[4]=1; check(!same_storage(a,b),"Firmware version change ignored"); b.identity.firmware[4]=0;
+        b.identity.firmware[11]=1; check(!same_storage(a,b),"Extra version change ignored"); b.identity.firmware[11]=0;
+        b.identity.firmware[9]=0xab; check(!same_storage(a,b),"Unknown transport PID accepted");
+        b.identity.firmware=a.identity.firmware; a.identity.firmware[0]=1; b.identity.firmware[0]=1;
+        b.identity.firmware[9]=0xc0; b.identity.firmware[10]=0x98;
+        check(!same_storage(a,b),"Non-main transport region was ignored");
+    }});
     unsigned failed=0;
     for (const auto& [name,test] : tests) {
         try { test(); std::cout << "PASS " << name << '\n'; }

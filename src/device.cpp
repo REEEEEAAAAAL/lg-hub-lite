@@ -3,10 +3,24 @@
 #include <tlhelp32.h>
 #include <algorithm>
 #include <cwctype>
+#include <functional>
 
 namespace lgh {
 HidDevice::HidDevice(HidCollection collection, std::uint8_t index)
-    : collection_(std::move(collection)), index_(index) { reconnect(); }
+    : collection_(std::move(collection)), index_(index) {
+    // 同一设备的诊断和保存也不能跨进程交错，避免互相消费 HID++ 响应。
+    auto name = L"Local\\LGHubLite.HID." + std::to_wstring(std::hash<std::wstring>{}(collection_.path)) + L"." + std::to_wstring(index_);
+    auto mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    require(mutex != nullptr, "Cannot create HID session lock", Errc::io);
+    auto acquired = WaitForSingleObject(mutex, 0);
+    if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED) {
+        CloseHandle(mutex);
+        throw Error(Errc::conflict, "Another LG Hub Lite session is using this device");
+    }
+    session_lock_ = std::shared_ptr<void>(mutex, [](void* handle) { ReleaseMutex(handle); CloseHandle(handle); });
+    reconnect();
+}
+bool live_writes_enabled() { return LGH_ENABLE_DEVICE_WRITES != 0; }
 void HidDevice::reconnect() {
     protocol_.reset(); transport_.reset(); onboard_ = 0;
     // 使用重新枚举得到的集合；设备身份在 read() 中再次核对，而非相信旧路径。
@@ -18,17 +32,7 @@ void HidDevice::reconnect() {
     protocol_ = std::make_unique<Protocol>(*transport_, index_);
 }
 Bytes HidDevice::read_sector(std::uint16_t sector, std::uint16_t size) {
-    require(size >= 16 && size <= 4096, "Unsafe sector geometry", Errc::unsupported);
-    Bytes data(size);
-    for (unsigned offset = 0; offset < size; offset += 16) {
-        auto start = std::min<unsigned>(offset, size - 16);
-        std::array<std::uint8_t, 4> args{static_cast<std::uint8_t>(sector >> 8), static_cast<std::uint8_t>(sector),
-                                       static_cast<std::uint8_t>(start >> 8), static_cast<std::uint8_t>(start)};
-        auto reply = protocol_->call(onboard_, 5, args);
-        require(reply.size() == 16, "Short sector response", Errc::protocol);
-        std::copy(reply.begin(), reply.end(), data.begin() + start);
-    }
-    return data;
+    return read_memory_sector(*protocol_, onboard_, sector, size);
 }
 Snapshot HidDevice::read() {
     Snapshot s;
@@ -92,21 +96,11 @@ Snapshot HidDevice::read() {
     return s;
 }
 void HidDevice::write_sector(std::uint16_t sector, const Bytes& data) {
-    require(onboard_ && sector > 0 && sector <= 16 && (data.size() == 255 || data.size() == 256) &&
-            valid_crc(data), "Invalid sector write");
-    const auto size = static_cast<std::uint16_t>(data.size());
-    std::array<std::uint8_t, 6> start{static_cast<std::uint8_t>(sector >> 8), static_cast<std::uint8_t>(sector),
-                                    0, 0, static_cast<std::uint8_t>(size >> 8), static_cast<std::uint8_t>(size)};
-    protocol_->call(onboard_, 6, start);
-    for (std::size_t offset = 0; offset < data.size(); offset += 16) {
-        // 255 字节扇区的末块只有 15 字节；HID++ 长报文补零到 16 字节，
-        // write-start 的精确长度限制实际提交范围，不能越界读取源缓冲区。
-        auto count = std::min<std::size_t>(16, data.size() - offset);
-        protocol_->call(onboard_, 7, std::span(data).subspan(offset, count));
-    }
-    protocol_->call(onboard_, 8);
+    require(LGH_ENABLE_DEVICE_WRITES, "Live writes disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);
+    write_memory_sector(*protocol_, onboard_, sector, data);
 }
 void HidDevice::activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) {
+    require(LGH_ENABLE_DEVICE_WRITES, "Live activation disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);
     require(onboard_ && sector >= 1 && sector <= 16 && (!dpi_index || *dpi_index < 5), "Invalid profile activation");
     protocol_->call(onboard_, 1, std::array<std::uint8_t, 1>{1});
     protocol_->call(onboard_, 3, std::array<std::uint8_t, 2>{0, static_cast<std::uint8_t>(sector)});
