@@ -1,0 +1,28 @@
+#pragma once
+#include "lgh/core.hpp"
+#include <memory>
+
+namespace lgh {
+struct HidCollection {
+    std::wstring path;
+    std::uint16_t vid, pid, usage_page, usage, input_size, output_size;
+};
+std::vector<HidCollection> enumerate_hid();
+std::unique_ptr<Transport> open_hid(const HidCollection&);
+class HidDevice : public Device {
+    HidCollection collection_;
+    std::uint8_t index_;
+    std::unique_ptr<Transport> transport_;
+    std::unique_ptr<Protocol> protocol_;
+    std::uint8_t onboard_ = 0;
+    Bytes read_sector(std::uint16_t, std::uint16_t);
+public:
+    HidDevice(HidCollection collection, std::uint8_t index);
+    Snapshot read() override;
+    void write_sector(std::uint16_t, const Bytes&) override;
+    void activate(std::uint16_t, std::optional<std::uint8_t>) override;
+    bool conflicts_running() override;
+    void reconnect() override;
+};
+std::filesystem::path backup_directory();
+}

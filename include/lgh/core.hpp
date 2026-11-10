@@ -1,0 +1,144 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace lgh {
+using Bytes = std::vector<std::uint8_t>;
+using Clock = std::chrono::steady_clock;
+enum class Errc { io, timeout, cancelled, disconnected, protocol, unsupported, conflict, invalid, backup };
+struct Error : std::runtime_error {
+    Errc code;
+    Error(Errc c, const std::string& text) : std::runtime_error(text), code(c) {}
+};
+void require(bool condition, const std::string& text, Errc code = Errc::invalid);
+std::uint16_t be16(std::span<const std::uint8_t> data, std::size_t offset);
+std::uint16_t crc16(std::span<const std::uint8_t> data);
+void seal(Bytes& sector);
+bool valid_crc(const Bytes& sector);
+
+// 每次请求共享一个截止时间；通知和错误响应均不能延长超时。调用方串行使用会话。
+struct Transport {
+    virtual ~Transport() = default;
+    virtual void send(std::span<const std::uint8_t>, Clock::time_point, const std::atomic_bool&) = 0;
+    virtual Bytes receive(Clock::time_point, const std::atomic_bool&) = 0;
+};
+class Protocol {
+    Transport& transport_;
+    std::uint8_t device_;
+    std::uint8_t next_id_ = 1;
+public:
+    Protocol(Transport& transport, std::uint8_t device) : transport_(transport), device_(device) {}
+    Bytes call(std::uint8_t feature, std::uint8_t function, std::span<const std::uint8_t> args = {},
+               std::chrono::milliseconds timeout = std::chrono::milliseconds(1200),
+               const std::atomic_bool* cancel = nullptr);
+    std::uint8_t feature(std::uint16_t id);
+};
+
+enum class Connection : std::uint8_t { wired = 1, wireless = 2 };
+struct Identity {
+    std::string name;
+    Bytes unit_id, model_id, firmware;
+    bool operator==(const Identity&) const = default;
+};
+struct Capabilities {
+    Bytes descriptor; // 0x8100 的完整 16 字节描述；未知格式仍保留供诊断。
+    std::vector<std::uint16_t> dpi_values;
+    std::uint16_t dpi_step = 0;
+    std::uint8_t rate_mask = 0;
+    bool operator==(const Capabilities&) const = default;
+};
+struct Snapshot {
+    Identity identity;
+    Connection connection = Connection::wireless;
+    Capabilities caps;
+    std::array<std::uint8_t, 2> protocol_version{};
+    std::map<std::uint16_t, std::uint8_t> feature_indices;
+    std::map<std::uint16_t, Bytes> sectors;
+    std::uint8_t mode = 0, active_sector = 0, dpi_index = 0, rate_ms = 0;
+    std::uint16_t current_dpi = 0;
+    bool operator==(const Snapshot&) const = default;
+};
+struct Layout {
+    std::uint16_t sector_size;
+    std::uint8_t profiles, buttons;
+    bool dpi_shift;
+};
+Layout layout(const Snapshot&);
+void validate_snapshot(const Snapshot&);
+bool same_storage(const Snapshot&, const Snapshot&);
+std::vector<std::uint16_t> enabled_profiles(const Snapshot&);
+std::string describe_binding(std::span<const std::uint8_t>);
+enum class ActionKind { mouse, key, media, special, disabled };
+struct Action {
+    ActionKind kind;
+    std::uint16_t value = 0;
+    std::uint8_t modifiers = 0;
+};
+struct DpiPatch {
+    std::array<std::uint16_t, 5> values;
+    std::uint8_t default_index, shift_index;
+};
+struct Patch {
+    std::uint16_t sector = 0;
+    std::optional<DpiPatch> dpi;
+    std::optional<unsigned> rate_hz;
+    std::map<unsigned, Action> buttons; // 协议槽位，未完成物理核对前不得显示外壳按键名称。
+};
+Bytes apply_patch(const Snapshot&, const Patch&);
+
+// 两种连接的稳定快照仅验证存储格式；物理布局和动作能力还须由实机核对记录授权。
+struct Evidence {
+    Snapshot wired, wireless;
+    std::vector<unsigned> verified_buttons;
+    std::vector<ActionKind> verified_actions;
+    void validate_for(const Snapshot&) const;
+};
+struct Device {
+    virtual ~Device() = default;
+    virtual Snapshot read() = 0;
+    virtual void write_sector(std::uint16_t sector, const Bytes&) = 0;
+    virtual void activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) = 0;
+    virtual bool conflicts_running() = 0;
+    // 不确定写入后必须建立新会话，旧句柄和旧响应不能用于确认持久化结果。
+    virtual void reconnect() = 0;
+};
+struct BackupStore {
+    virtual ~BackupStore() = default;
+    virtual std::filesystem::path persist(const Snapshot&) = 0;
+};
+enum class SaveState { unchanged, success, failed, persisted_activation_failed, uncertain };
+struct SaveResult {
+    SaveState state;
+    std::string detail;
+    std::filesystem::path backup;
+};
+class ConfigService {
+    Device& device_;
+    BackupStore& backups_;
+    SaveResult transact(const Snapshot&, const Snapshot&, const Evidence&, std::uint16_t,
+                        bool allow_mode_switch, std::optional<std::uint8_t>);
+public:
+    ConfigService(Device& device, BackupStore& backups) : device_(device), backups_(backups) {}
+    SaveResult save(const Snapshot& base, const Patch&, const Evidence&, bool allow_mode_switch = false,
+                    std::optional<std::uint8_t> dpi_index = {});
+    SaveResult restore(const Snapshot& base, const Snapshot& backup, const Evidence&,
+                       std::uint16_t sector, bool allow_mode_switch = false);
+};
+void write_snapshot(const std::filesystem::path&, const Snapshot&, bool exclusive = true);
+Snapshot read_snapshot(const std::filesystem::path&);
+class FileBackups : public BackupStore {
+    std::filesystem::path directory_;
+public:
+    explicit FileBackups(std::filesystem::path directory) : directory_(std::move(directory)) {}
+    std::filesystem::path persist(const Snapshot&) override;
+};
+}

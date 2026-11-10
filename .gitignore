@@ -1,0 +1,6 @@
+/docs/internal/
+/build/
+/build-*/
+/.tools/
+*.lghsnap
+*.lghbackup

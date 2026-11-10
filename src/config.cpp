@@ -1,0 +1,158 @@
+#include "lgh/core.hpp"
+#include <algorithm>
+#include <sstream>
+
+namespace lgh {
+std::uint16_t crc16(std::span<const std::uint8_t> data) {
+    std::uint16_t crc = 0xffff;
+    for (auto byte : data) {
+        crc ^= static_cast<std::uint16_t>(byte << 8);
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = static_cast<std::uint16_t>((crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1);
+    }
+    return crc;
+}
+void seal(Bytes& sector) {
+    require(sector.size() >= 2, "Sector too short");
+    auto crc = crc16(std::span(sector).first(sector.size() - 2));
+    sector[sector.size() - 2] = static_cast<std::uint8_t>(crc >> 8);
+    sector.back() = static_cast<std::uint8_t>(crc);
+}
+bool valid_crc(const Bytes& sector) {
+    return sector.size() >= 2 && be16(sector, sector.size() - 2) == crc16(std::span(sector).first(sector.size() - 2));
+}
+Layout layout(const Snapshot& snapshot) {
+    const auto& d = snapshot.caps.descriptor;
+    require(d.size() == 16, "Missing onboard memory descriptor", Errc::unsupported);
+    // 本机 G502 X 返回格式 3 / 255 字节；格式 5 沿用相同目标字段布局。
+    // 仍须双连接证据匹配，不能仅凭型号名称开放其他格式。
+    require(d[0] == 1 && (d[1] == 3 || d[1] == 5) && d[2] == 1, "Unknown onboard format; read-only", Errc::unsupported);
+    const auto size = be16(d, 7);
+    require(size == 255 || size == 256, "Unsupported sector length", Errc::unsupported);
+    require(d[3] > 0 && d[3] <= 16 && d[5] > 0 && d[5] <= 16 && d[6] > d[3],
+            "Invalid memory geometry", Errc::unsupported);
+    return {size, d[3], d[5], ((d[9] >> 2) & 3) == 2};
+}
+std::vector<std::uint16_t> enabled_profiles(const Snapshot& snapshot) {
+    auto l = layout(snapshot);
+    const auto& directory = snapshot.sectors.at(0);
+    std::vector<std::uint16_t> enabled;
+    for (unsigned i = 0; i < l.profiles; ++i) {
+        auto address = be16(directory, 4 * i);
+        require(address == i + 1, "Unexpected profile directory address", Errc::unsupported);
+        require(directory.at(4 * i + 2) <= 1, "Unknown profile enable flag", Errc::unsupported);
+        if (directory[4 * i + 2]) enabled.push_back(address);
+    }
+    require(be16(directory, 4 * l.profiles) == 0xffff, "Missing profile directory terminator", Errc::unsupported);
+    return enabled;
+}
+void validate_snapshot(const Snapshot& s) {
+    const auto l = layout(s);
+    require(s.identity.unit_id.size() == 4 && std::any_of(s.identity.unit_id.begin(), s.identity.unit_id.end(),
+            [](auto b) { return b != 0 && b != 0xff; }), "Missing unique device identity", Errc::unsupported);
+    require(s.identity.model_id.size() == 6 && !s.identity.firmware.empty(), "Incomplete device identity", Errc::unsupported);
+    // 不能单凭接收器 PID 认可型号；身份由接收器后的 HID++ 设备读取。
+    require(s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless",
+            "This application only supports G502 X LIGHTSPEED", Errc::unsupported);
+    require(s.sectors.size() == static_cast<std::size_t>(l.profiles) + 1, "Incomplete snapshot");
+    for (unsigned i = 0; i <= l.profiles; ++i) {
+        auto found = s.sectors.find(static_cast<std::uint16_t>(i));
+        require(found != s.sectors.end() && found->second.size() == l.sector_size && valid_crc(found->second),
+                "Invalid or missing sector CRC", Errc::unsupported);
+    }
+    require(!enabled_profiles(s).empty(), "No enabled onboard profiles", Errc::unsupported);
+}
+bool same_storage(const Snapshot& a, const Snapshot& b) {
+    return a.identity == b.identity && a.caps == b.caps && a.sectors == b.sectors;
+}
+std::string describe_binding(std::span<const std::uint8_t> b) {
+    require(b.size() == 4, "Invalid binding size");
+    if (b[0] == 0xff) return "disabled";
+    if (b[0] == 0x80) {
+        if (b[1] == 1) return "mouse mask " + std::to_string(be16(b, 2));
+        if (b[1] == 2) return "key " + std::to_string(b[3]) + " modifiers " + std::to_string(b[2]);
+        if (b[1] == 3) return "media usage " + std::to_string(be16(b, 2));
+    }
+    if (b[0] == 0x90 && b[1] >= 1 && b[1] <= 10) return "device action " + std::to_string(b[1]);
+    return "existing binding (unsupported for editing)";
+}
+static std::array<std::uint8_t, 4> encode(const Action& a) {
+    switch (a.kind) {
+    case ActionKind::mouse: {
+        require(a.value >= 1 && a.value <= 16 && a.modifiers == 0, "Invalid mouse button");
+        auto mask = static_cast<std::uint16_t>(1u << (a.value - 1));
+        return {0x80, 1, static_cast<std::uint8_t>(mask >> 8), static_cast<std::uint8_t>(mask)};
+    }
+    case ActionKind::key:
+        require(a.value >= 4 && a.value <= 0xe7, "Invalid keyboard HID usage");
+        return {0x80, 2, a.modifiers, static_cast<std::uint8_t>(a.value)};
+    case ActionKind::media:
+        require(a.modifiers == 0 && (a.value == 0xb5 || a.value == 0xb6 || a.value == 0xb7 ||
+                a.value == 0xcd || a.value == 0xe2 || a.value == 0xe9 || a.value == 0xea), "Unsupported media usage");
+        return {0x80, 3, static_cast<std::uint8_t>(a.value >> 8), static_cast<std::uint8_t>(a.value)};
+    case ActionKind::special:
+        require(a.value >= 1 && a.value <= 10 && a.modifiers == 0, "Unsupported device action");
+        return {0x90, static_cast<std::uint8_t>(a.value), 0xff, 0xff};
+    case ActionKind::disabled:
+        require(a.value == 0 && a.modifiers == 0, "Invalid disabled action");
+        return {0xff, 0xff, 0xff, 0xff};
+    }
+    throw Error(Errc::invalid, "Unknown action");
+}
+static bool supports_dpi(const Capabilities& c, std::uint16_t value) {
+    if (c.dpi_values.empty()) return false;
+    if (!c.dpi_step) return std::find(c.dpi_values.begin(), c.dpi_values.end(), value) != c.dpi_values.end();
+    const auto [low, high] = std::minmax_element(c.dpi_values.begin(), c.dpi_values.end());
+    return value >= *low && value <= *high && (value - *low) % c.dpi_step == 0;
+}
+Bytes apply_patch(const Snapshot& s, const Patch& patch) {
+    validate_snapshot(s);
+    auto l = layout(s);
+    auto enabled = enabled_profiles(s);
+    require(std::find(enabled.begin(), enabled.end(), patch.sector) != enabled.end(), "Target profile is disabled or missing");
+    auto result = s.sectors.at(patch.sector);
+    if (patch.dpi) {
+        const auto& dpi = *patch.dpi;
+        require(dpi.default_index < 5 && dpi.shift_index < 5 && dpi.values[dpi.default_index] &&
+                dpi.values[dpi.shift_index], "Default/Shift must reference an enabled DPI slot");
+        require(l.dpi_shift || dpi.shift_index == result[2], "DPI Shift unsupported");
+        for (unsigned i = 0; i < 5; ++i) {
+            auto value = dpi.values[i];
+            require(value == 0 || supports_dpi(s.caps, value), "DPI outside device capability");
+            // DPI 是小端；地址、鼠标位掩码和扇区 CRC 是大端，不能共用一套转换。
+            result[3 + 2 * i] = static_cast<std::uint8_t>(value);
+            result[4 + 2 * i] = static_cast<std::uint8_t>(value >> 8);
+        }
+        result[1] = dpi.default_index; result[2] = dpi.shift_index;
+    }
+    if (patch.rate_hz) {
+        auto hz = *patch.rate_hz;
+        require(hz && 1000 % hz == 0, "Invalid report rate");
+        auto ms = 1000 / hz;
+        require(ms >= 1 && ms <= 8 && (s.caps.rate_mask & (1u << (ms - 1))), "Report rate unsupported by device");
+        result[0] = static_cast<std::uint8_t>(ms);
+    }
+    for (const auto& [index, action] : patch.buttons) {
+        require(index < l.buttons, "Invalid protocol button slot");
+        require(index != 0, "Original left button is protected");
+        auto data = encode(action);
+        std::copy(data.begin(), data.end(), result.begin() + 32 + 4 * index);
+    }
+    bool left = false;
+    for (unsigned i = 0; i < l.buttons; ++i) {
+        auto p = 32 + 4 * i;
+        left |= result[p] == 0x80 && result[p + 1] == 1 && result[p + 2] == 0 && result[p + 3] == 1;
+    }
+    require(left, "At least one normal left button must remain");
+    // 从完整原始扇区复制，只补丁目标字段；备用层、已有引用和所有未知字节必须保持。
+    seal(result);
+    return result;
+}
+void Evidence::validate_for(const Snapshot& current) const {
+    validate_snapshot(wired); validate_snapshot(wireless); validate_snapshot(current);
+    require(wired.connection == Connection::wired && wireless.connection == Connection::wireless,
+            "Both wired and wireless captures are required", Errc::unsupported);
+    require(same_storage(wired, wireless), "Connection captures differ; repeat stable read-only validation", Errc::unsupported);
+    require(wired.identity == current.identity && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
+}
+}
