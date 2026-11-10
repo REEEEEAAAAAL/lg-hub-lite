@@ -18,15 +18,19 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
     const auto& stop = cancel ? *cancel : never_cancel;
     if (stop) throw Error(Errc::cancelled, "Cancelled");
     const auto deadline = Clock::now() + timeout;
-    // 软件 ID 轮换，避免前一个超时请求的延迟响应直接匹配下一个同类请求。
+    // 使用用户态软件 ID 8..15，避开驱动常用的 1；轮换以区分延迟响应。
     const auto address = static_cast<std::uint8_t>((function << 4) | next_id_);
-    next_id_ = static_cast<std::uint8_t>(next_id_ % 15 + 1);
+    next_id_ = static_cast<std::uint8_t>(next_id_ == 15 ? 8 : next_id_ + 1);
     Bytes request(20, 0);
     request[0] = 0x11; request[1] = device_; request[2] = feature; request[3] = address;
     std::copy(args.begin(), args.end(), request.begin() + 4);
     const auto context = "HID++ device=" + std::to_string(device_) + " feature=" + std::to_string(feature) +
                          " function=" + std::to_string(function) + ": ";
-    try { transport_.send(request, deadline, stop); }
+    try {
+        // Windows HID 的首条接收须先就绪，再发请求；不能依赖回复到达后的临时 ReadFile。
+        transport_.prepare_receive();
+        transport_.send(request, deadline, stop);
+    }
     catch (const Error& e) { usable_ = false; throw Error(e.code, context + e.what()); }
     catch (...) { usable_ = false; throw; }
     while (Clock::now() < deadline) {
@@ -37,8 +41,15 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
         catch (...) { usable_ = false; throw; }
         if (response.size() < 7 || (response[0] != 0x10 && response[0] != 0x11) || response[1] != device_)
             continue;
-        if ((response[2] == 0xff || response[2] == 0x8f) && response[3] == feature && response[4] == address)
-            throw Error(Errc::protocol, "HID++ device error " + std::to_string(response[5]));
+        if ((response[2] == 0xff || response[2] == 0x8f) && response[3] == feature && response[4] == address) {
+            // HID++ 1.0 的 UNKNOWN_DEVICE 表示接收器当前无法路由到鼠标，
+            // 常见于休眠/重连。让调用方重新建立会话，不能自动重发写命令。
+            if(response[2]==0x8f && response[5]==8) {
+                usable_=false;
+                throw Error(Errc::disconnected,context+"目标鼠标暂不可用，请移动鼠标唤醒或等待重连后重新读取");
+            }
+            throw Error(Errc::protocol, context + (response[2]==0x8f ? "HID++ 1.0 error " : "HID++ 2.0 error ") + std::to_string(response[5]));
+        }
         if (response[2] != feature || response[3] != address) continue;
         const std::size_t size = response[0] == 0x10 ? 7 : 20;
         if (response.size() < size) { usable_ = false; throw Error(Errc::protocol, "Truncated HID++ response"); }

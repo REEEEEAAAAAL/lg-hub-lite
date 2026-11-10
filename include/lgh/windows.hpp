@@ -6,8 +6,10 @@ namespace lgh {
 struct HidCollection {
     std::wstring path;
     std::uint16_t vid, pid, usage_page, usage, input_size, output_size;
+    std::wstring interface_id; // 父接口 ID，只用于配对同设备集合；鼠标身份仍由 HID++ 读取。
 };
 std::vector<HidCollection> enumerate_hid();
+std::optional<HidCollection> find_short_collection(const HidCollection&, const std::vector<HidCollection>&);
 std::unique_ptr<Transport> open_hid(const HidCollection&);
 class HidDevice : public Device {
     std::shared_ptr<void> session_lock_;

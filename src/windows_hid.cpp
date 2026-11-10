@@ -3,6 +3,7 @@
 #include <setupapi.h>
 #include <hidsdi.h>
 #include <hidpi.h>
+#include <cfgmgr32.h>
 #include <algorithm>
 #include <limits>
 
@@ -22,18 +23,33 @@ public:
                 std::string(operation) + " (Windows " + std::to_string(code) + ")");
 }
 class WindowsTransport : public Transport {
+    // 先建立短报告接收，再打开长集合，以覆盖重连时的短错误和通知报告。
+    std::unique_ptr<WindowsTransport> short_channel_;
     Handle file_;
     std::uint16_t input_size_, output_size_;
-    DWORD transfer(bool write, Bytes& buffer, Clock::time_point deadline, const std::atomic_bool& cancel) {
+    Handle input_event_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    OVERLAPPED input_operation_{};
+    Bytes input_buffer_;
+    DWORD input_count_ = 0;
+    enum class InputState { idle, pending, ready } input_state_ = InputState::idle;
+    void cancel_input() noexcept {
+        if(short_channel_) short_channel_->cancel_input();
+        if(input_state_ == InputState::pending) {
+            CancelIoEx(file_, &input_operation_);
+            DWORD ignored=0;
+            GetOverlappedResult(file_, &input_operation_, &ignored, TRUE);
+        }
+        input_state_=InputState::idle;
+    }
+    DWORD transfer(Bytes& buffer, Clock::time_point deadline, const std::atomic_bool& cancel) {
         if (cancel) throw Error(Errc::cancelled, "Cancelled");
         Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!event) io_error("CreateEvent");
         OVERLAPPED operation{};
         operation.hEvent = event;
         DWORD count = 0;
-        BOOL done = write ? WriteFile(file_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, &operation)
-                          : ReadFile(file_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, &operation);
-        if (!done && GetLastError() != ERROR_IO_PENDING) io_error(write ? "WriteFile" : "ReadFile");
+        BOOL done = WriteFile(file_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, &operation);
+        if (!done && GetLastError() != ERROR_IO_PENDING) io_error("WriteFile");
         if (!done) {
             for (;;) {
                 auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
@@ -56,30 +72,79 @@ class WindowsTransport : public Transport {
         }
         return count;
     }
+    void prepare_local() {
+        if(input_state_ != InputState::idle) return;
+        ResetEvent(input_event_);
+        input_operation_={}; input_operation_.hEvent=input_event_;
+        input_buffer_.assign(input_size_,0); input_count_=0;
+        auto done=ReadFile(file_,input_buffer_.data(),input_size_,&input_count_,&input_operation_);
+        if(done) input_state_=InputState::ready;
+        else if(GetLastError()==ERROR_IO_PENDING) input_state_=InputState::pending;
+        else io_error("Begin HID receive");
+    }
+    Bytes consume_local() {
+        if(input_state_==InputState::pending && !GetOverlappedResult(file_,&input_operation_,&input_count_,FALSE)) {
+            auto error=GetLastError(); input_state_=InputState::idle; io_error("Complete HID input",error);
+        }
+        Bytes result(input_buffer_.begin(),input_buffer_.begin()+input_count_);
+        input_state_=InputState::idle;
+        prepare_local();
+        return result;
+    }
 public:
-    explicit WindowsTransport(const HidCollection& c)
-        : file_(CreateFileW(c.path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    explicit WindowsTransport(const HidCollection& c,const HidCollection* short_collection=nullptr)
+        : short_channel_(short_collection ? std::make_unique<WindowsTransport>(*short_collection) : nullptr),
+          file_(CreateFileW(c.path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr)),
           input_size_(c.input_size), output_size_(c.output_size) {
         if (file_ == INVALID_HANDLE_VALUE) io_error("Open HID");
-        require(input_size_ >= 20 && output_size_ >= 20 && input_size_ <= 4096 && output_size_ <= 4096,
-                "Collection does not support HID++ long reports", Errc::unsupported);
+        if (!input_event_) io_error("Create input event");
+        require(input_size_ >= 7 && output_size_ >= 7 && input_size_ <= 4096 && output_size_ <= 4096,
+                "Collection does not support HID++ reports", Errc::unsupported);
+        if(input_size_==7) prepare_local();
+    }
+    ~WindowsTransport() override {
+        // 持久接收的 OVERLAPPED、事件和缓冲区必须在取消完成后才能销毁。
+        cancel_input();
+    }
+    void prepare_receive() override {
+        // 接收器的错误响应可能走短集合；短/长集合都保持接收。
+        // 两个通道已按同一 USB 接口配对，回复仍由协议层检查设备索引和请求标识。
+        if(short_channel_) short_channel_->prepare_local();
+        prepare_local();
     }
     void send(std::span<const std::uint8_t> report, Clock::time_point deadline, const std::atomic_bool& cancel) override {
         require(report.size() <= output_size_, "HID report too long");
         Bytes buffer(output_size_, 0);
         std::copy(report.begin(), report.end(), buffer.begin());
-        require(transfer(true, buffer, deadline, cancel) == buffer.size(), "Short HID write", Errc::io);
+        require(transfer(buffer, deadline, cancel) == buffer.size(), "Short HID write", Errc::io);
     }
     Bytes receive(Clock::time_point deadline, const std::atomic_bool& cancel) override {
-        Bytes buffer(input_size_);
-        auto size = transfer(false, buffer, deadline, cancel);
-        buffer.resize(size);
-        return buffer;
+        prepare_receive();
+        const std::array<HANDLE,2> events{input_event_,short_channel_ ? static_cast<HANDLE>(short_channel_->input_event_) : nullptr};
+        const DWORD count=short_channel_ ? 2:1;
+        for(;;) {
+            const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
+            if(cancel || remaining<=0) {
+                cancel_input();
+                throw Error(cancel ? Errc::cancelled : Errc::timeout,cancel ? "Cancelled" : "HID I/O timed out");
+            }
+            if(input_state_==InputState::ready) return consume_local();
+            if(short_channel_ && short_channel_->input_state_==InputState::ready) return short_channel_->consume_local();
+            auto result=WaitForMultipleObjects(count,events.data(),FALSE,static_cast<DWORD>(std::min<std::int64_t>(remaining,25)));
+            if(result==WAIT_FAILED) {
+                auto error=GetLastError(); cancel_input(); io_error("Wait for HID input",error);
+            }
+            if(result==WAIT_OBJECT_0) return consume_local();
+            if(short_channel_ && result==WAIT_OBJECT_0+1) return short_channel_->consume_local();
+        }
     }
     void discard_input() override {
         // 只清理本句柄的输入队列，防止聚焦诊断窗口时的点击被记为下一步测试。
+        cancel_input();
         if(!HidD_FlushQueue(file_)) io_error("Flush HID input queue");
+        if(short_channel_ && !HidD_FlushQueue(short_channel_->file_)) io_error("Flush short HID input queue");
+        prepare_receive();
     }
 };
 }
@@ -102,7 +167,8 @@ std::vector<HidCollection> enumerate_hid() {
         Bytes storage(size);
         auto detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage.data());
         detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-        if (!SetupDiGetDeviceInterfaceDetailW(set, &data, detail, size, nullptr, nullptr)) io_error("HID path");
+        SP_DEVINFO_DATA device_info{}; device_info.cbSize=sizeof(device_info);
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &data, detail, size, nullptr, &device_info)) io_error("HID path");
         Handle file(CreateFileW(detail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                 nullptr, OPEN_EXISTING, 0, nullptr));
         if (file == INVALID_HANDLE_VALUE) continue;
@@ -114,12 +180,32 @@ std::vector<HidCollection> enumerate_hid() {
         auto status = HidP_GetCaps(parsed, &caps);
         HidD_FreePreparsedData(parsed);
         if (status != HIDP_STATUS_SUCCESS || caps.UsagePage < 0xff00) continue;
+        DEVINST parent=0;
+        std::array<wchar_t,MAX_DEVICE_ID_LEN> interface_id{};
+        require(CM_Get_Parent(&parent,device_info.DevInst,0)==CR_SUCCESS &&
+                CM_Get_Device_IDW(parent,interface_id.data(),static_cast<ULONG>(interface_id.size()),0)==CR_SUCCESS,
+                "Cannot identify HID collection parent",Errc::io);
         result.push_back({detail->DevicePath, attributes.VendorID, attributes.ProductID,
-                          caps.UsagePage, caps.Usage, caps.InputReportByteLength, caps.OutputReportByteLength});
+                          caps.UsagePage, caps.Usage, caps.InputReportByteLength, caps.OutputReportByteLength,interface_id.data()});
     }
     return result;
 }
 std::unique_ptr<Transport> open_hid(const HidCollection& collection) {
-    return std::make_unique<WindowsTransport>(collection);
+    require(collection.input_size>=20 && collection.output_size>=20,"Select the long HID++ collection",Errc::unsupported);
+    const auto short_collection=find_short_collection(collection,enumerate_hid());
+    require(collection.pid!=0xc547 || short_collection.has_value(),"Receiver short HID collection is missing",Errc::unsupported);
+    return std::make_unique<WindowsTransport>(collection,short_collection ? &*short_collection : nullptr);
+}
+std::optional<HidCollection> find_short_collection(const HidCollection& selected,const std::vector<HidCollection>& all) {
+    require(!selected.interface_id.empty(),"Missing HID parent identity",Errc::unsupported);
+    std::optional<HidCollection> result;
+    for(const auto& candidate:all) {
+        if(candidate.path==selected.path || candidate.vid!=selected.vid || candidate.pid!=selected.pid ||
+           candidate.usage_page!=selected.usage_page || candidate.interface_id!=selected.interface_id ||
+           candidate.input_size!=7 || candidate.output_size!=7) continue;
+        require(!result,"Ambiguous short HID collection",Errc::unsupported);
+        result=candidate;
+    }
+    return result;
 }
 }

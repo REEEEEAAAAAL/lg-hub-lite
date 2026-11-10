@@ -28,6 +28,8 @@ bool valid_crc(const Bytes& sector);
 // 每次请求共享一个截止时间；通知和错误响应均不能延长超时。调用方串行使用会话。
 struct Transport {
     virtual ~Transport() = default;
+    // 非阻塞地准备接收；已有接收时保持不变，必须先于发送提交。
+    virtual void prepare_receive() = 0;
     virtual void send(std::span<const std::uint8_t>, Clock::time_point, const std::atomic_bool&) = 0;
     virtual Bytes receive(Clock::time_point, const std::atomic_bool&) = 0;
     virtual void discard_input() = 0;
@@ -35,7 +37,7 @@ struct Transport {
 class Protocol {
     Transport& transport_;
     std::uint8_t device_;
-    std::uint8_t next_id_ = 1;
+    std::uint8_t next_id_ = 8;
     bool usable_ = true;
 public:
     Protocol(Transport& transport, std::uint8_t device) : transport_(transport), device_(device) {}

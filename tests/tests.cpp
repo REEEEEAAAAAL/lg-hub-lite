@@ -4,6 +4,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#ifdef _WIN32
+#include "lgh/windows.hpp"
+#endif
 
 using namespace lgh;
 namespace {
@@ -44,7 +47,10 @@ struct FakeTransport : Transport {
     std::deque<Bytes> responses;
     std::function<void(const Bytes&)> on_send;
     unsigned sends = 0;
+    bool input_prepared=false;
+    void prepare_receive() override { input_prepared=true; }
     void send(std::span<const std::uint8_t> data, Clock::time_point, const std::atomic_bool&) override {
+        check(input_prepared,"HID request sent before receive was prepared"); input_prepared=false;
         sent.assign(data.begin(), data.end()); ++sends;
         if (on_send) on_send(sent);
     }
@@ -506,6 +512,26 @@ int main() {
         rejects([&] { t.observe(3); },Errc::conflict);
         check(!t.observe(1),"Press completed before release");
         rejects([&] { t.observe(2); },Errc::conflict);
+    }});
+#ifdef _WIN32
+    tests.push_back({"HID short channel must belong to the same physical interface", [] {
+        HidCollection selected{L"long",0x046d,0xc547,0xff00,2,20,20,L"receiver-A"};
+        HidCollection same{L"short",0x046d,0xc547,0xff00,1,7,7,L"receiver-A"};
+        auto other=same; other.path=L"other"; other.interface_id=L"receiver-B";
+        auto found=find_short_collection(selected,{other,same});
+        check(found && found->path==L"short","Wrong receiver channel paired");
+        check(!find_short_collection(selected,{other}),"Different receiver channel accepted");
+        auto duplicate=same; duplicate.path=L"duplicate";
+        rejects([&] { find_short_collection(selected,{same,duplicate}); },Errc::unsupported);
+        selected.interface_id.clear(); rejects([&] { find_short_collection(selected,{same}); },Errc::unsupported);
+    }});
+#endif
+    tests.push_back({"receiver unknown-device response requires reconnect without retry", [] {
+        FakeTransport t; Protocol p(t,1);
+        t.on_send=[&](const Bytes& r) { t.responses.push_back(Bytes{0x10,1,0x8f,r[2],r[3],8,0}); };
+        rejects([&] { p.call(0,1); },Errc::disconnected);
+        rejects([&] { p.call(0,1); },Errc::disconnected);
+        check(t.sends==1,"Receiver unavailability retried a request");
     }});
     unsigned failed=0;
     for (const auto& [name,test] : tests) {
