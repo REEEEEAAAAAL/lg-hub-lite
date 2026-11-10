@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cwctype>
 #include <functional>
+#include <iostream>
+#include <iomanip>
 
 namespace lgh {
 HidDevice::HidDevice(HidCollection collection, std::uint8_t index)
@@ -21,6 +23,54 @@ HidDevice::HidDevice(HidCollection collection, std::uint8_t index)
     reconnect();
 }
 bool live_writes_enabled() { return LGH_ENABLE_DEVICE_WRITES != 0; }
+ButtonInfo HidDevice::button_info() {
+    require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
+    return read_button_info(*protocol_);
+}
+void HidDevice::observe_buttons(unsigned seconds) {
+    require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");
+    const auto info=button_info();
+    std::cout << "0x8110 feature=" << unsigned(info.feature) << " count=" << unsigned(info.count) << " host map:";
+    for(auto value:info.host_mapping) std::cout << ' ' << unsigned(value);
+    std::cout << "\nPassive observation: no spy start/stop, mode or mapping changes.\n"
+              << "Spy bit indexes are unverified; do not equate them with onboard slots.\n" << std::flush;
+    const auto start=Clock::now(), deadline=start+std::chrono::seconds(seconds);
+    const std::atomic_bool stop{false};
+    std::optional<std::uint16_t> previous;
+    unsigned events=0;
+    while(Clock::now()<deadline) {
+        Bytes report;
+        try { report=transport_->receive(deadline,stop); }
+        catch(const Error& e) { if(e.code==Errc::timeout) break; throw; }
+        auto bits=decode_button_event(report,index_,info.feature,info.count);
+        if(!bits || (previous && *previous==*bits)) continue;
+        auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();
+        std::cout << ms << "ms held=0x" << std::hex << *bits << std::dec << " spy bits:";
+        for(unsigned i=0;i<info.count;++i) if(*bits&(1u<<i)) std::cout << ' ' << i;
+        std::cout << '\n' << std::flush;
+        previous=bits; ++events;
+    }
+    std::cout << "Observation ended: " << events << " state transitions.\n";
+    if(!events) std::cout << "No passive events received; physical mapping remains unverified.\n";
+    // 本方法在命令结束前使用；调用方随后销毁会话，不能继续使用已超时的接收队列。
+    protocol_.reset(); transport_.reset(); onboard_=0;
+}
+std::optional<unsigned> HidDevice::observe_button(const ButtonInfo& info,unsigned seconds) {
+    require(transport_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
+    require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");
+    transport_->discard_input();
+    const auto deadline=Clock::now()+std::chrono::seconds(seconds);
+    const std::atomic_bool stop{false};
+    ButtonPressTracker tracker;
+    while(Clock::now()<deadline) {
+        Bytes report;
+        try { report=transport_->receive(deadline,stop); }
+        catch(const Error& e) { if(e.code==Errc::timeout) return {}; throw; }
+        auto held=decode_button_event(report,index_,info.feature,info.count);
+        if(held) if(auto bit=tracker.observe(*held)) return bit;
+    }
+    return {};
+}
 void HidDevice::reconnect() {
     protocol_.reset(); transport_.reset(); onboard_ = 0;
     // 使用重新枚举得到的集合；设备身份在 read() 中再次核对，而非相信旧路径。
@@ -35,6 +85,7 @@ Bytes HidDevice::read_sector(std::uint16_t sector, std::uint16_t size) {
     return read_memory_sector(*protocol_, onboard_, sector, size);
 }
 Snapshot HidDevice::read() {
+    require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     Snapshot s;
     s.connection = index_ == 0xff ? Connection::wired : Connection::wireless;
     auto& p = *protocol_;
@@ -97,6 +148,7 @@ Snapshot HidDevice::read() {
 }
 void HidDevice::write_sector(std::uint16_t sector, const Bytes& data) {
     require(LGH_ENABLE_DEVICE_WRITES, "Live writes disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);
+    require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     write_memory_sector(*protocol_, onboard_, sector, data);
 }
 void HidDevice::activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) {

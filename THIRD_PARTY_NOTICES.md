@@ -17,6 +17,12 @@ Device-information fields were also checked against Logitech's public HID++
 9–10): https://lekensteyn.nl/files/logitech/x0003_deviceinfo.html .
 The complete transport-specific data remains in local raw captures.
 
+Read-only 0x8110 metadata and event framing were cross-checked against the
+original protocol observation in libratbag issue
+https://github.com/libratbag/libratbag/issues/1831 and the diagnostic implementation
+notes in https://github.com/AprilNEA/OpenLogi/pull/2179 . Their device-specific
+physical mappings are not reused, and this project does not start or stop the spy.
+
 Copyright 2015 Benjamin Tissoires <benjamin.tissoires@gmail.com>
 Copyright 2015 Red Hat, Inc
 

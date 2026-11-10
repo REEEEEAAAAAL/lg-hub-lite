@@ -3,6 +3,10 @@
 #include <iostream>
 #include <iomanip>
 #include <future>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <windows.h>
 
 namespace {
 void print(const lgh::Snapshot& s) {
@@ -62,6 +66,9 @@ void show_diff(const lgh::Snapshot& base, const lgh::Snapshot& target, std::uint
 }
 }
 int main(int argc, char** argv) {
+    // 引导文案使用 UTF-8；独立控制台不继承 Codex 终端的代码页。
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
     try {
         if (argc == 2 && std::string(argv[1]) == "enumerate") {
             const auto collections = lgh::enumerate_hid();
@@ -85,6 +92,100 @@ int main(int argc, char** argv) {
             if (argc == 5) { lgh::write_snapshot(argv[4], second); std::cout << "Stable capture saved (contains private device identity).\n"; }
             std::cout << "Read-only diagnosis complete; no settings changed.\n";
             return 0;
+        }
+        if ((argc==4 && std::string(argv[1])=="button-info") || (argc==5 && std::string(argv[1])=="observe-buttons")) {
+            auto collections=lgh::enumerate_hid();
+            auto collection=number(argv[2]), index=number(argv[3]);
+            lgh::require(collection<collections.size() && (index==255 || (index>=1 && index<=6)),"Invalid collection/device index");
+            lgh::HidDevice device(collections[collection],static_cast<std::uint8_t>(index));
+            if(argc==5) device.observe_buttons(number(argv[4]));
+            else {
+                const auto info=device.button_info();
+                std::cout << "0x8110 feature=" << unsigned(info.feature) << " count=" << unsigned(info.count) << " host map:";
+                for(auto value:info.host_mapping) std::cout << ' ' << unsigned(value);
+                std::cout << "\nRead-only metadata; physical/board-slot correspondence is unverified.\n";
+            }
+            return 0;
+        }
+        if((argc==5 || argc==6) && std::string(argv[1])=="verify-buttons") {
+            SetConsoleTitleW(L"LG Hub Lite - 鼠标逐键核对（只读）");
+            const std::filesystem::path log_path(argv[4]);
+            lgh::require(!std::filesystem::exists(log_path),"Observation log already exists");
+            auto collections=lgh::enumerate_hid(); auto collection=number(argv[2]), index=number(argv[3]);
+            lgh::require(collection<collections.size() && (index==255 || (index>=1 && index<=6)),"Invalid collection/device index");
+            lgh::HidDevice device(collections[collection],static_cast<std::uint8_t>(index));
+            const auto info=device.button_info();
+            const std::array<const char*,11> labels{"Left click","Right click","Wheel click","Thumb BACK (rear)",
+                "Thumb FORWARD (middle)","DPI SHIFT (front protruding thumb button)","Wheel tilt LEFT","Wheel tilt RIGHT",
+                "Volume UP (upper small button next to left click)","Volume DOWN (lower small button next to left click)",
+                "Profile CYCLE (top button behind wheel)"};
+            const std::array<const char*,11> chinese_labels{"鼠标左键","鼠标右键","滚轮向下按（中键点击）",
+                "侧面后退键（拇指区域靠后的按键）","侧面前进键（拇指区域中间的按键）",
+                "DPI Shift 键（拇指区域最靠前、向外突出的按键）","滚轮向左倾斜","滚轮向右倾斜",
+                "音量增加键（左键左侧、靠近滚轮的上方小按键）","音量减少键（左键左侧、靠近滚轮的下方小按键）",
+                "配置循环键（滚轮后方、鼠标顶部靠后的独立按键）"};
+            std::set<unsigned> observed;
+            std::map<std::string,unsigned> previous;
+            if(argc==6) {
+                std::ifstream old(argv[5]); lgh::require(old.good(),"Cannot read earlier observation log");
+                std::string line; unsigned lines=0;
+                const std::string prefix="OBSERVED spy-bit=";
+                while(std::getline(old,line)) {
+                    lgh::require(++lines<=128 && line.size()<=512,"Earlier observation log too large");
+                    if(!line.starts_with(prefix)) continue;
+                    auto marker=line.find(" physical=",prefix.size());
+                    lgh::require(marker!=std::string::npos,"Malformed earlier observation");
+                    const auto bit_text=line.substr(prefix.size(),marker-prefix.size());
+                    auto bit=number(bit_text.c_str()); const auto label=line.substr(marker+10);
+                    lgh::require(bit<info.count && std::any_of(labels.begin(),labels.end(),[&](const char* name){ return label==name; }) &&
+                        observed.insert(bit).second && previous.emplace(label,bit).second,"Ambiguous earlier observation");
+                }
+                lgh::require(old.eof(),"Cannot finish reading earlier observations");
+            }
+            std::ofstream log(log_path);
+            lgh::require(log.good(),"Cannot create observation log");
+            log << "Passive physical-button observations; spy bits are not automatically onboard slots.\n";
+            for(const auto& [label,bit]:previous) log << "OBSERVED spy-bit=" << bit << " physical=" << label << '\n';
+            log << std::flush;
+            std::cout << "鼠标逐键核对（只读，不修改鼠标配置）\n\n"
+                      << "操作方法：\n  1. 看清本步提示，按键盘 Enter（回车键）开始。\n"
+                      << "  2. 只按下提示的鼠标按键，按住约一秒，再松开。\n"
+                      << "  3. 窗口显示记录成功后，再进行下一步。\n\n"
+                      << "输入 1 再回车：跳过当前项；输入 2 再回车：结束本轮。\n"
+                      << "每步最多等待 30 秒。鼠标按键保持原有功能。\n"
+                      << "已保留之前记录的 " << previous.size() << " 项，将从未完成项继续。\n";
+            unsigned completed=0;
+            for(std::size_t step=0;step<labels.size();++step) {
+                const auto* label=labels[step];
+                if(previous.contains(label)) { ++completed; continue; }
+                bool skip=false;
+                for(;;) {
+                    std::cout << "\n第 " << step+1 << "/11 步：" << chinese_labels[step]
+                              << "\n准备好后按回车开始（1=跳过，2=结束）：" << std::flush;
+                    std::string answer;
+                    if(!std::getline(std::cin,answer) || answer=="2") { skip=true; break; }
+                    if(answer=="1") { log << "UNOBSERVED " << label << '\n' << std::flush; break; }
+                    if(!answer.empty()) continue;
+                    std::cout << "现在请按下并松开：" << chinese_labels[step] << '\n' << std::flush;
+                    try {
+                        auto bit=device.observe_button(info,30);
+                        if(!bit) { std::cout << "没有收到完整的按下和松开事件。可按回车重试，或输入 1 回车跳过。\n"; continue; }
+                        if(!observed.insert(*bit).second) { std::cout << "收到的位索引已经属于其他按键，请确认提示后重试或跳过。\n"; continue; }
+                        log << "OBSERVED spy-bit=" << *bit << " physical=" << label << '\n' << std::flush;
+                        lgh::require(log.good(),"Cannot persist observation log");
+                        std::cout << "记录成功，原始位索引：" << *bit << '\n'; ++completed; break;
+                    } catch(const lgh::Error& e) {
+                        if(e.code!=lgh::Errc::conflict) throw;
+                        std::cout << "检测到同时按下多个键，或前一按键尚未松开。请松开所有按键，再重试。\n";
+                    }
+                }
+                if(skip) break;
+            }
+            log << "END observed=" << completed << "/11; onboard-slot acceptance remains separate.\n" << std::flush;
+            lgh::require(log.good(),"Cannot finalize observation log");
+            std::cout << "\n本轮已记录 " << completed << "/11 个按键。按回车关闭窗口。\n" << std::flush;
+            std::string close; std::getline(std::cin,close);
+            return completed==11 ? 0 : 1;
         }
         if (argc == 3 && std::string(argv[1]) == "inspect") { print(lgh::read_snapshot(argv[2])); return 0; }
         if (argc == 4 && std::string(argv[1]) == "compare") {
@@ -155,6 +256,9 @@ int main(int argc, char** argv) {
         std::cout << "LG Hub Lite - phase 1/2 diagnostic CLI\n"
                   << "  enumerate\n  diagnose <collection> <device index: 1..6 receiver, 255 wired> [capture.lghsnap]\n"
                   << "  inspect <capture.lghsnap>\n"
+                  << "  button-info <collection> <device index>\n"
+                  << "  observe-buttons <collection> <device index> <seconds: 1..60>\n"
+                  << "  verify-buttons <collection> <device index> <new-local-log> [earlier-log]\n"
                   << "  compare <wired.lghsnap> <wireless.lghsnap>\n"
                   << "  draft <base.lghsnap> <patch.txt> <draft.lghsnap>\n"
                   << "  save <collection> <index> <base> <patch> <wired> <wireless> <acceptance> [--use-onboard] [--dpi-slot=0..4]\n"

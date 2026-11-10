@@ -54,6 +54,7 @@ struct FakeTransport : Transport {
         auto reply = responses.front(); responses.pop_front(); return reply;
     }
     Bytes response() const { auto r = sent; r[4] = 42; return r; }
+    void discard_input() override { responses.clear(); }
 };
 using Test = std::pair<const char*, std::function<void()>>;
 struct FakeDevice : Device {
@@ -465,6 +466,46 @@ int main() {
         b.identity.firmware=a.identity.firmware; a.identity.firmware[0]=1; b.identity.firmware[0]=1;
         b.identity.firmware[9]=0xc0; b.identity.firmware[10]=0x98;
         check(!same_storage(a,b),"Non-main transport region was ignored");
+    }});
+    tests.push_back({"physical button metadata uses only feature discovery and read commands", [] {
+        FakeTransport t; Protocol p(t,255);
+        t.on_send=[&](const Bytes& request) {
+            auto r=t.response();
+            if(t.sends==1) {
+                check(request[2]==0 && (request[3]>>4)==0 && request[4]==0x81 && request[5]==0x10,"Wrong feature discovery");
+                r[4]=12;
+            } else if(t.sends==2) { check(request[2]==12 && (request[3]>>4)==0,"Non-read command sent"); r[4]=11; }
+            else { check(t.sends==3 && request[2]==12 && (request[3]>>4)==3,"Spy activation or map write sent");
+                for(unsigned i=0;i<16;++i) r[4+i]=static_cast<std::uint8_t>(i+1);
+            }
+            t.responses.push_back(r);
+        };
+        auto info=read_button_info(p);
+        check(info.feature==12 && info.count==11 && info.host_mapping.size()==11 && info.host_mapping.back()==11,"Button metadata");
+    }});
+    tests.push_back({"physical event decoder filters unrelated traffic and preserves raw bits", [] {
+        Bytes r(20,0); r[0]=0x11; r[1]=255; r[2]=12; r[4]=4; r[5]=1;
+        check(decode_button_event(r,255,12,11)==0x401,"Physical event byte order");
+        r[1]=1; check(!decode_button_event(r,255,12,11),"Wrong device accepted"); r[1]=255;
+        r[2]=13; check(!decode_button_event(r,255,12,11),"Wrong feature accepted"); r[2]=12;
+        r[3]=1; check(!decode_button_event(r,255,12,11),"Response treated as event"); r[3]=0;
+        r[4]=8; rejects([&] { decode_button_event(r,255,12,11); },Errc::unsupported);
+        r[4]=0; r.resize(6); rejects([&] { decode_button_event(r,255,12,11); },Errc::protocol);
+    }});
+    tests.push_back({"missing physical button feature remains unsupported", [] {
+        FakeTransport t; Protocol p(t,255);
+        t.on_send=[&](const Bytes&) { auto r=t.response(); r[4]=0; t.responses.push_back(r); };
+        rejects([&] { read_button_info(p); },Errc::unsupported);
+        check(t.sends==1,"Unsupported feature was probed further");
+    }});
+    tests.push_back({"single physical button requires complete unambiguous press release", [] {
+        ButtonPressTracker t;
+        check(!t.observe(0),"Empty release completed observation");
+        check(!t.observe(0x10) && !t.observe(0x10),"Held button completed before release");
+        check(t.observe(0)==4,"Press/release bit index");
+        rejects([&] { t.observe(3); },Errc::conflict);
+        check(!t.observe(1),"Press completed before release");
+        rejects([&] { t.observe(2); },Errc::conflict);
     }});
     unsigned failed=0;
     for (const auto& [name,test] : tests) {

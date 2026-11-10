@@ -77,6 +77,10 @@ public:
         buffer.resize(size);
         return buffer;
     }
+    void discard_input() override {
+        // 只清理本句柄的输入队列，防止聚焦诊断窗口时的点击被记为下一步测试。
+        if(!HidD_FlushQueue(file_)) io_error("Flush HID input queue");
+    }
 };
 }
 std::vector<HidCollection> enumerate_hid() {

@@ -20,6 +20,10 @@ class HidDevice : public Device {
 public:
     HidDevice(HidCollection collection, std::uint8_t index);
     Snapshot read() override;
+    ButtonInfo button_info();
+    // 限时被动接收；不启动设备 spy。结束后关闭会话，再次操作须 reconnect()。
+    void observe_buttons(unsigned seconds);
+    std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds);
     void write_sector(std::uint16_t, const Bytes&) override;
     void activate(std::uint16_t, std::optional<std::uint8_t>) override;
     bool conflicts_running() override;

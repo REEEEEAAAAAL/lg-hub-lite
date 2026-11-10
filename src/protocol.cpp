@@ -1,5 +1,6 @@
 #include "lgh/core.hpp"
 #include <algorithm>
+#include <bit>
 
 namespace lgh {
 void require(bool condition, const std::string& text, Errc code) {
@@ -78,5 +79,32 @@ void write_memory_sector(Protocol& protocol, std::uint8_t feature, std::uint16_t
         protocol.call(feature, 7, std::span(data).subspan(offset, count));
     }
     protocol.call(feature, 8);
+}
+ButtonInfo read_button_info(Protocol& protocol) {
+    auto feature=protocol.feature(0x8110);
+    require(feature!=0,"Physical button state feature 0x8110 is unavailable",Errc::unsupported);
+    auto count=protocol.call(feature,0).at(0);
+    require(count>0 && count<=16,"Unsupported physical button count",Errc::unsupported);
+    auto mapping=protocol.call(feature,3);
+    require(mapping.size()>=count,"Truncated host button map",Errc::protocol);
+    mapping.resize(count);
+    return {feature,count,std::move(mapping)};
+}
+std::optional<std::uint16_t> decode_button_event(std::span<const std::uint8_t> report,std::uint8_t device,
+                                               std::uint8_t feature,std::uint8_t count) {
+    require(count>0 && count<=16,"Invalid physical button count");
+    if(report.size()<4 || report[0]!=0x11 || report[1]!=device || report[2]!=feature || report[3]!=0) return {};
+    require(report.size()>=20,"Truncated physical button event",Errc::protocol);
+    auto bits=be16(report,4);
+    require((static_cast<unsigned>(bits)>>count)==0,"Button event exceeds advertised count",Errc::unsupported);
+    return bits;
+}
+std::optional<unsigned> ButtonPressTracker::observe(std::uint16_t held) {
+    if(!held) { auto completed=pressed_; pressed_.reset(); return completed; }
+    require(std::popcount(held)==1,"Multiple buttons held; repeat this step",Errc::conflict);
+    auto bit=static_cast<unsigned>(std::countr_zero(held));
+    require(!pressed_ || *pressed_==bit,"Different button before release; repeat this step",Errc::conflict);
+    pressed_=bit;
+    return {};
 }
 }

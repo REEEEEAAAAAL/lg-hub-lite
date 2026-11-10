@@ -30,6 +30,7 @@ struct Transport {
     virtual ~Transport() = default;
     virtual void send(std::span<const std::uint8_t>, Clock::time_point, const std::atomic_bool&) = 0;
     virtual Bytes receive(Clock::time_point, const std::atomic_bool&) = 0;
+    virtual void discard_input() = 0;
 };
 class Protocol {
     Transport& transport_;
@@ -45,6 +46,21 @@ public:
 };
 Bytes read_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, std::uint16_t size);
 void write_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, const Bytes&);
+struct ButtonInfo {
+    std::uint8_t feature, count;
+    Bytes host_mapping;
+};
+// 只调用 0x8110 的 get-count/get-map；不启动 spy，不改映射或运行模式。
+ButtonInfo read_button_info(Protocol&);
+// 返回的是 spy 位图，尚未命名的位索引不能自动当作板载绑定槽位。
+std::optional<std::uint16_t> decode_button_event(std::span<const std::uint8_t>, std::uint8_t device,
+                                               std::uint8_t feature, std::uint8_t count);
+class ButtonPressTracker {
+    std::optional<unsigned> pressed_;
+public:
+    // 只有单个位按下并释放才完成一条观察；多键或未释放即换键视为歧义。
+    std::optional<unsigned> observe(std::uint16_t held);
+};
 
 enum class Connection : std::uint8_t { wired = 1, wireless = 2 };
 struct Identity {
