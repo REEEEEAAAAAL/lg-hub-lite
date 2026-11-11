@@ -436,7 +436,8 @@ void Window::accept_result() {
         if (selected) {
             devices.at(*selected).snapshot = std::move(runtime->snapshot);
             if (dirty()) base = devices.at(*selected);
-            else adopt(selected, sector);
+            // 切配置时跟随已核对的生效槽位，单独切 DPI 时保留当前编辑槽位。
+            else adopt(selected, runtime->follow_active_profile ? 0 : sector);
         }
         fresh = connection_stable && selected.has_value();
         saved = fresh;
@@ -888,7 +889,8 @@ void Window::switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dp
     if (!access_issue().empty()) return;
     status_text(L"正在切换并核对运行设置……");
     start([this, device = *base, record = *evidence, target, dpi_slot, switch_mode] {
-        return RuntimeSelection{backend.switch_runtime(device, record, target, dpi_slot, switch_mode)};
+        return RuntimeSelection{backend.switch_runtime(device, record, target, dpi_slot, switch_mode),
+                                !dpi_slot.has_value()};
     }, true);
 }
 

@@ -30,7 +30,10 @@ struct DpiPreview {
     std::optional<std::uint8_t> slot; // 空档位表示恢复预览前的运行 DPI。
 };
 struct DpiReadback { std::optional<std::uint16_t> value; };
-struct RuntimeSelection { Snapshot snapshot; };
+struct RuntimeSelection {
+    Snapshot snapshot;
+    bool follow_active_profile;
+};
 using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, DpiReadback, RuntimeSelection, Failure>;
 
 /**

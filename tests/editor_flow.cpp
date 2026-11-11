@@ -17,10 +17,13 @@ Snapshot sample() {
     s.dpi_index = 3;
     s.current_dpi = 3500;
     s.rate_ms = 1;
-    s.caps = {{1, 3, 1, 1, 2, 11, 16, 0, 255, 10, 4, 0, 0, 0, 0, 0}, {100, 25600}, 50, 0x8b};
+    s.caps = {{1, 3, 1, 2, 2, 11, 16, 0, 255, 10, 4, 0, 0, 0, 0, 0}, {100, 25600}, 50, 0x8b};
     auto& directory = s.sectors[0] = Bytes(255, 0xff);
     directory[0] = 0;
     directory[1] = directory[2] = 1;
+    directory[4] = 0;
+    directory[5] = 2;
+    directory[6] = 1;
     seal(directory);
     auto& profile = s.sectors[1] = Bytes(255);
     profile[0] = 1;
@@ -33,6 +36,11 @@ Snapshot sample() {
     profile[32] = 0x80;
     profile[33] = profile[35] = 1;
     seal(profile);
+    auto& other = s.sectors[2] = profile;
+    other[1] = 1;
+    other[5] = 0x40;
+    other[6] = 0x06;
+    seal(other);
     return s;
 }
 
@@ -190,6 +198,41 @@ void check_dpi_recovery(bool reload_first) {
           "Reload and discard should recover a preview that applied a different value");
 }
 
+/** 在窗口恢复的两种时序下走同一托盘切换和重读路径，同时覆盖单独切档与未保存草稿。 */
+void check_tray_profile_selection(bool reopen_while_switching) {
+    Backend backend;
+    Window app(nullptr, backend);
+    app.has_tray = true;
+    app.evidence_path = L"fixture";
+    read(app, backend.saved);
+    auto finish = [&] { while (app.worker.joinable()) app.accept_result(); };
+
+    app.minimize();
+    app.switch_runtime(2, {});
+    if (!reopen_while_switching) finish();
+    app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+    finish();
+    check(!app.hidden && app.matches_latest() && app.sector == 2 && !app.dirty() &&
+          app.dpi_text[1] == L"1600" && app.applied_dpi_slot() == 1,
+          "Reopening after a tray profile switch should show the new active profile and its default DPI");
+
+    app.set_profile(1);
+    app.switch_runtime(2, 0);
+    finish();
+    check(app.sector == 1 && app.matches_latest() && backend.saved.active_sector == 2 && backend.sensor == 800,
+          "Tray DPI selection should preserve the profile being edited");
+
+    app.set_profile(2);
+    app.draft->rate_hz = 500;
+    app.minimize();
+    app.switch_runtime(1, {});
+    app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+    finish();
+    check(app.sector == 2 && app.matches_latest() && app.dirty() && app.draft->rate_hz == 500 &&
+          backend.saved.active_sector == 1 && !backend.last_write,
+          "Tray profile selection should keep unsaved edits attached to the original profile");
+}
+
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
     if (message == WM_COMMAND || message == WM_DRAWITEM || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
         return reinterpret_cast<Window*>(context)->dispatch(message, w, l);
@@ -279,6 +322,8 @@ int main() {
         check_dpi_preview();
         check_dpi_recovery(true);
         check_dpi_recovery(false);
+        check_tray_profile_selection(false);
+        check_tray_profile_selection(true);
         check_native_controls();
         Backend backend;
         Window app(nullptr, backend);
