@@ -24,19 +24,19 @@
 当前开发机验证工具链为 MinGW-w64 GCC 16.2.0。
 
 ```powershell
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DLGH_ENABLE_DEVICE_WRITES=OFF
 cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
 构建目录包含 `LG Hub Lite.exe`（配置窗口）、`lghub-lite-cli.exe`（下文的诊断 CLI）和测试程序。
-默认构建为只读版。使用已核验的本地验收材料后，可构建写入版并整理便携目录。
+默认构建为只读版。使用已核验的本地验收材料后，可在同一个 build 目录重新配置写入版并整理便携目录。
 
 ```powershell
-cmake -S . -B build-hardware -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DLGH_ENABLE_DEVICE_WRITES=ON
-cmake --build build-hardware -j 4
-ctest --test-dir build-hardware --output-on-failure
-cmake --install build-hardware --prefix build-release/portable
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DLGH_ENABLE_DEVICE_WRITES=ON
+cmake --build build -j 4
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix build/portable
 ```
 
 便携目录包含图形 EXE、说明及许可证。实机验收材料、快照、备份和诊断 CLI 保留在本机。
@@ -170,7 +170,7 @@ Windows 传输同时接收同一物理接口的短/长 HID++ 集合，避免漏�
 启用写入的构建另提供有限的实机测试入口：
 
 ```powershell
-.\build-hardware\lghub-lite-cli.exe acceptance <集合> <设备索引> <有线快照> <无线快照> <验收文件> <新日志路径> [起始项目序号] [结束项目序号]
+.\build\lghub-lite-cli.exe acceptance <集合> <设备索引> <有线快照> <无线快照> <验收文件> <新日志路径> [起始项目序号] [结束项目序号]
 ```
 
 此计划针对已核对的配置 1/2、音量键槽位 9/10 及原始 DPI 布局，运行前应核实布局。

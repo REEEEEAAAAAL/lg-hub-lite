@@ -69,18 +69,24 @@ struct Window {
     MouseView mouse_view = MouseView::top;
     std::wstring status;
     Tone tone = Tone::normal;
-    bool status_warning = false;
+    bool status_warning = false, save_ready = false;
 
     struct Palette {
-        COLORREF bg, panel, plot, field, border, text, secondary, accent, accent_bg, warning, ok;
+        COLORREF bg, panel, plot, field, read_only, border, divider, text, secondary, disabled;
+        COLORREF accent, on_accent, accent_bg, hover, pressed, warning, ok;
+        bool high_contrast;
     } color{};
     std::array<HWND, 220> controls{};
-    HWND title{}, summary{}, battery{}, battery_icon{}, message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
+    HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, device_value{}, profile_label{},
+         message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
          mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{};
-    std::array<HWND, 5> dpi_labels{}, dpi_fields{};
+    std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};
     std::vector<HWND> fonts;
-    HFONT normal_font{}, title_font{}, heading_font{};
-    HBRUSH bg_brush{}, panel_brush{}, field_brush{};
+    HFONT normal_font{}, small_font{}, title_font{}, heading_font{}, strong_font{};
+    HWND hovered{};
+    int scroll_x = 0, scroll_y = 0, wheel_delta = 0;
+    bool updating_scrollbars = false;
+    HBRUSH bg_brush{}, panel_brush{}, field_brush{}, read_only_brush{};
     std::array<HBITMAP, 2> photos{};
     std::vector<std::uint16_t> profiles;
     std::vector<std::uint8_t> dpi_slots;
@@ -104,8 +110,10 @@ struct Window {
     void set_fonts();
     void theme();
     void layout_view();
-    void layout_rates();
-    void layout_mouse();
+    void paint_background(HDC) const;
+    void update_scrollbars();
+    void scroll_view(int bar, unsigned request);
+    void reveal_focus(HWND child);
     void render();
     void render_status();
     void paint_marker_track(HWND, HDC);
@@ -114,7 +122,7 @@ struct Window {
     void paint_mouse(HWND, HDC);
     void hit_mouse(HWND, POINT);
     HBITMAP mouse_photo();
-    void draw_item(const DRAWITEMSTRUCT&, const Palette&) const;
+    void draw_item(const DRAWITEMSTRUCT&, const Palette&, bool emphasis = false) const;
     void input(int id, int notification);
     bool can_edit_dpi() const;
     std::optional<unsigned> applied_dpi_slot() const;
@@ -126,8 +134,7 @@ struct Window {
     /** 先结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后该操作。 */
     bool stop_preview(std::function<void()> next);
     int scale(int logical) const { return MulDiv(logical, static_cast<int>(dpi), 96); }
-    static constexpr int min_client_height = 555;
-    int content_y(int logical, int height) const { return MulDiv(logical, std::min(height, 691) - 106, min_client_height - 106); }
+    static constexpr int control_height = 36, min_client_width = 680, min_client_height = 604;
     HWND control(int id) const { return controls.at(static_cast<std::size_t>(id)); }
 
     void start(std::function<Outcome()> job, bool write = false);

@@ -234,8 +234,17 @@ void check_tray_profile_selection(bool reopen_while_switching) {
 }
 
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
-    if (message == WM_COMMAND || message == WM_DRAWITEM || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
+    switch (message) {
+    case WM_COMMAND:
+    case WM_DRAWITEM:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+    case WM_SIZE:
+    case WM_DPICHANGED:
+    case WM_HSCROLL:
+    case WM_VSCROLL:
         return reinterpret_cast<Window*>(context)->dispatch(message, w, l);
+    }
     return DefSubclassProc(hwnd, message, w, l);
 }
 
@@ -254,6 +263,8 @@ void check_native_controls() {
     app.theme();
     app.create_view();
     read(app, sample());
+    const auto shown = [](HWND child) { return (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0; };
+    check(shown(app.device_value) && !shown(app.control(device_id)), "A single device should show the connection as text");
     const auto hit_center = [&](HWND child) {
         RECT rect{};
         GetClientRect(child, &rect);
@@ -267,6 +278,14 @@ void check_native_controls() {
     GetWindowRect(app.dpi_track, &track_box);
     GetWindowRect(app.dpi_labels[1], &label_box);
     check(label_box.top - track_box.bottom >= 16, "DPI fields should have breathing room below the track");
+    RECT edit_box{};
+    GetWindowRect(edit, &edit_box);
+    check(std::abs((label_box.left + label_box.right) - (edit_box.left + edit_box.right)) <= 1,
+          "The DPI slot label should center over the number input");
+    RECT state_box{};
+    GetWindowRect(app.dpi_states[1], &state_box);
+    check(state_box.left - label_box.right == app.scale(4) && state_box.top == label_box.top,
+          "The DPI slot status should follow the centered slot label");
     const auto dc = GetDC(edit);
     SendMessageW(app.hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(edit));
     const auto input_tint = GetTextColor(dc);
@@ -313,6 +332,87 @@ void check_native_controls() {
     SendMessageW(callout, BM_CLICK, 0, 0);
     check(app.slot == 1 && SendMessageW(app.control(action_id), CB_GETDROPPEDSTATE, 0, 0),
           "Clicking the callout did not open the binding selector");
+
+    SendMessageW(app.control(action_id), CB_SHOWDROPDOWN, FALSE, 0);
+    SendMessageW(app.control(dpi_tab), BM_CLICK, 0, 0);
+    RECT outer{}, client{};
+    GetWindowRect(app.hwnd, &outer);
+    GetClientRect(app.hwnd, &client);
+    const auto frame_width = outer.right - outer.left - client.right;
+    const auto frame_height = outer.bottom - outer.top - client.bottom;
+    const auto resize = [&](int width, int height, UINT dpi) {
+        RECT target{0, 0, MulDiv(width, static_cast<int>(dpi), 96) + frame_width,
+                    MulDiv(height, static_cast<int>(dpi), 96) + frame_height};
+        SendMessageW(app.hwnd, WM_DPICHANGED, MAKELONG(dpi, dpi), reinterpret_cast<LPARAM>(&target));
+    };
+    const auto scrollbars = [&] { return GetWindowLongPtrW(app.hwnd, GWL_STYLE) & (WS_HSCROLL | WS_VSCROLL); };
+    const auto fully_visible = [&](HWND child) {
+        RECT box{}, viewport{};
+        GetWindowRect(child, &box);
+        MapWindowPoints(HWND_DESKTOP, app.hwnd, reinterpret_cast<POINT*>(&box), 2);
+        GetClientRect(app.hwnd, &viewport);
+        return box.left >= 0 && box.top >= 0 && box.right <= viewport.right && box.bottom <= viewport.bottom;
+    };
+
+    // 高缩放下工作区可能小于窗口的逻辑最小尺寸，键盘应仍可到达底部保存按钮。
+    resize(630, 490, 120);
+    check(scrollbars() == (WS_HSCROLL | WS_VSCROLL), "Small work area did not expose both scrollbars");
+    const auto save = app.control(save_id);
+    check(!fully_visible(save), "The fixture did not place Save outside the viewport");
+    app.reveal_focus(save);
+    check(fully_visible(save) && app.scroll_x > 0 && app.scroll_y > 0, "Save cannot be reached by keyboard");
+    SendMessageW(app.hwnd, WM_VSCROLL, SB_TOP, 0);
+    SendMessageW(app.hwnd, WM_HSCROLL, SB_LEFT, 0);
+    check(!app.scroll_x && !app.scroll_y && fully_visible(app.device_value), "Scrolling did not return to the connection status");
+    resize(Window::min_client_width, Window::min_client_height, 144);
+    check(!scrollbars() && fully_visible(save), "The compact layout still scrolls or clips Save at its minimum size");
+
+    const auto bounds = [](HWND child) {
+        RECT rect{};
+        GetWindowRect(child, &rect);
+        return rect;
+    };
+    const auto before = bounds(app.dpi_track);
+    resize(Window::min_client_width, 920, 144);
+    const auto after = bounds(app.dpi_track);
+    const auto options = bounds(app.control(default_id));
+    const auto footer = bounds(app.message);
+    const auto reload = bounds(app.control(reload_id));
+    check(after.bottom - after.top > before.bottom - before.top + app.scale(160) &&
+          reload.top - options.bottom < app.scale(100), "The DPI panel did not use the added vertical space");
+    check(footer.left == reload.left && std::abs(reload.top - footer.bottom - app.scale(6)) <= 1,
+          "The operation status should sit directly above Reload");
+    app.status_text(L"状态待核实。\r\n请重新读取设备。", Tone::warning);
+    const auto expanded_footer = bounds(app.message);
+    check(expanded_footer.top < footer.top && expanded_footer.bottom == footer.bottom,
+          "The status region should expand upwards only when the message wraps");
+    SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+    check(bounds(app.control(top_view_id)).top > bounds(app.mouse_body).bottom,
+          "The diagram view switch should be below the mouse");
+    resize(1260, 920, 144);
+    const auto diagram = bounds(app.mouse_body);
+    const auto binding = bounds(app.control(slot_id));
+    const auto mapping_panel = bounds(app.page_title);
+    check(diagram.top - mapping_panel.bottom > app.scale(100) && binding.top >= diagram.top &&
+          std::abs((diagram.left + binding.right) - (mapping_panel.left + mapping_panel.right)) <= app.scale(1),
+          "The diagram and form should be centered together on a large window");
+    SendMessageW(app.control(rate_tab), BM_CLICK, 0, 0);
+    check(!shown(app.mouse_body) && !shown(app.control(action_id)) && shown(app.control(rate_first)),
+          "Mapping controls stayed visible when switching to report rates");
+    const auto first_rate = bounds(app.control(rate_first));
+    const auto last_rate = bounds(app.control(rate_first + static_cast<int>(app.rates.size()) - 1));
+    const auto panel = bounds(app.page_title);
+    check(first_rate.left > panel.left && last_rate.right < panel.right &&
+          std::abs((first_rate.left + last_rate.right) - (panel.left + panel.right)) <= app.scale(1) &&
+          first_rate.bottom - first_rate.top > app.scale(Window::control_height) &&
+          first_rate.top - panel.bottom < app.scale(150),
+          "Report rate choices should stay compact, centered, and near the page heading");
+
+    auto other = sample();
+    other.connection = Connection::wired;
+    complete(app, ReadOutcome{Scan{{target(sample()), target(other)}, false, {}}, proof(sample()), {}});
+    check(shown(app.control(device_id)) && !shown(app.device_value) &&
+          SendMessageW(app.control(device_id), CB_GETCOUNT, 0, 0) == 2, "The selector should appear for multiple devices");
 }
 }
 

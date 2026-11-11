@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <bit>
 #include <commctrl.h>
+#include <cstdlib>
 #include <dbt.h>
 #include <dlgs.h>
 #include <dwmapi.h>
@@ -112,24 +113,39 @@ std::wstring failure_text(const Failure& failure) {
     return failure.message;
 }
 
-struct CloseChoice {
-    Window& app;
+/** 所有应用内模态框共用表面和透明度，高对比度保持系统颜色和完全不透明。 */
+struct DialogAppearance {
     Window::Palette palette;
     HBRUSH background;
-    bool remember = false;
 
-    /** 模态窗使用更亮的表面来区分层级，文字和交互颜色沿用主界面，高对比度沿用系统配色。 */
-    explicit CloseChoice(Window& window) : app(window), palette(window.color) {
-        if (palette.accent != palette.text) {
-            palette.bg = RGB(45, 53, 66);
-            palette.panel = window.color.field;
-            palette.field = RGB(57, 68, 84);
-            palette.border = RGB(98, 115, 135);
+    explicit DialogAppearance(const Window::Palette& source) : palette(source) {
+        if (!palette.high_contrast) {
+            palette.panel = RGB(36, 45, 59);
+            palette.field = RGB(45, 56, 72);
+            palette.divider = RGB(73, 89, 111);
         }
+        palette.bg = palette.panel;
         background = CreateSolidBrush(palette.bg);
     }
+    ~DialogAppearance() { DeleteObject(background); }
 
-    ~CloseChoice() { DeleteObject(background); }
+    void apply(HWND dialog) const {
+        const BOOL dark = !palette.high_contrast;
+        DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
+        if (!dark) return;
+        DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &palette.panel, sizeof(palette.panel));
+        DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &palette.divider, sizeof(palette.divider));
+        const auto style = GetWindowLongPtrW(dialog, GWL_EXSTYLE);
+        SetWindowLongPtrW(dialog, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        if (!SetLayeredWindowAttributes(dialog, 0, 246, LWA_ALPHA))
+            SetWindowLongPtrW(dialog, GWL_EXSTYLE, style);
+    }
+};
+
+struct CloseChoice {
+    Window& app;
+    DialogAppearance appearance;
+    bool remember = false;
 };
 
 /** 仅替换复选框绘制，选中状态、点击、键盘和辅助功能仍由原生 Button 维护。 */
@@ -138,7 +154,7 @@ LRESULT CALLBACK close_checkbox_proc(HWND control, UINT message, WPARAM w, LPARA
         PAINTSTRUCT paint{};
         const auto dc = BeginPaint(control, &paint);
         const auto& choice = *reinterpret_cast<const CloseChoice*>(context);
-        choice.app.paint_close_checkbox(control, dc, choice.palette);
+        choice.app.paint_close_checkbox(control, dc, choice.appearance.palette);
         EndPaint(control, &paint);
         return 0;
     }
@@ -153,21 +169,15 @@ LRESULT CALLBACK close_checkbox_proc(HWND control, UINT message, WPARAM w, LPARA
 INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_INITDIALOG) {
         SetWindowLongPtrW(dialog, DWLP_USER, l);
-        const auto& palette = reinterpret_cast<const CloseChoice*>(l)->palette;
-        const BOOL dark = palette.accent != palette.text;
-        DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
-        if (dark) {
-            DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &palette.panel, sizeof(palette.panel));
-            DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &palette.border, sizeof(palette.border));
-        }
+        reinterpret_cast<const CloseChoice*>(l)->appearance.apply(dialog);
         SetWindowSubclass(GetDlgItem(dialog, chx1), close_checkbox_proc, 1, static_cast<DWORD_PTR>(l));
         return TRUE;
     }
     auto* choice = reinterpret_cast<CloseChoice*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!choice) return FALSE;
-    if (message == WM_CTLCOLORDLG) return reinterpret_cast<INT_PTR>(choice->background);
+    if (message == WM_CTLCOLORDLG) return reinterpret_cast<INT_PTR>(choice->appearance.background);
     if (message == WM_DRAWITEM) {
-        choice->app.draw_item(*reinterpret_cast<const DRAWITEMSTRUCT*>(l), choice->palette);
+        choice->app.draw_item(*reinterpret_cast<const DRAWITEMSTRUCT*>(l), choice->appearance.palette);
         return TRUE;
     }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
@@ -185,12 +195,118 @@ INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l
     }
     return FALSE;
 }
+constexpr int confirm_heading = 301, confirm_body = 302;
+struct Confirmation {
+    Window& app;
+    DialogAppearance appearance;
+    std::wstring heading, text;
+    const std::vector<std::pair<int, const wchar_t*>>& choices;
+    int default_id;
+};
+
+/** 只替换外观，保留对话框管理器对原生按钮、默认动作和键盘焦点的处理。 */
+LRESULT CALLBACK confirm_button_proc(HWND child, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
+    if (message == WM_ERASEBKGND) return 1;
+    if (message == WM_PAINT) {
+        const auto& confirmation = *reinterpret_cast<const Confirmation*>(context);
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(child, &paint);
+        const auto state = SendMessageW(child, BM_GETSTATE, 0, 0);
+        DRAWITEMSTRUCT item{};
+        item.CtlType = ODT_BUTTON;
+        item.CtlID = static_cast<UINT>(GetDlgCtrlID(child));
+        if (state & BST_PUSHED) item.itemState |= ODS_SELECTED;
+        if (GetFocus() == child) item.itemState |= ODS_FOCUS;
+        item.hwndItem = child;
+        item.hDC = dc;
+        GetClientRect(child, &item.rcItem);
+        confirmation.app.draw_item(item, confirmation.appearance.palette, item.CtlID == IDYES);
+        EndPaint(child, &paint);
+        return 0;
+    }
+    const auto result = DefSubclassProc(child, message, w, l);
+    if (message == BM_SETSTATE || message == BM_SETSTYLE || message == WM_SETFOCUS || message == WM_KILLFOCUS)
+        InvalidateRect(child, nullptr, FALSE);
+    return result;
+}
+
+/** 根据说明的实际折行高度摆放按钮。新增、删除和恢复沿用各自的确认文字与安全默认选项。 */
+INT_PTR CALLBACK confirm_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_INITDIALOG) {
+        auto& confirmation = *reinterpret_cast<Confirmation*>(l);
+        auto& app = confirmation.app;
+        SetWindowLongPtrW(dialog, DWLP_USER, l);
+        confirmation.appearance.apply(dialog);
+        const auto heading = GetDlgItem(dialog, confirm_heading);
+        const auto body = GetDlgItem(dialog, confirm_body);
+        SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(app.heading_font), FALSE);
+        SendMessageW(body, WM_SETFONT, reinterpret_cast<WPARAM>(app.normal_font), FALSE);
+        SetWindowTextW(heading, confirmation.heading.c_str());
+        SetWindowTextW(body, confirmation.text.c_str());
+
+        RECT client{}, outer{};
+        GetClientRect(dialog, &client);
+        GetWindowRect(dialog, &outer);
+        const int margin = app.scale(20), button_height = app.scale(Window::control_height);
+        const int heading_y = app.scale(16), body_y = app.scale(54);
+        RECT measure{0, 0, client.right - 2 * margin, 0};
+        const auto dc = GetDC(body);
+        const auto font = SelectObject(dc, app.normal_font);
+        DrawTextW(dc, confirmation.text.c_str(), -1, &measure, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        SelectObject(dc, font);
+        ReleaseDC(body, dc);
+        const int buttons_y = body_y + measure.bottom + app.scale(24);
+        const int client_height = buttons_y + button_height + margin;
+        SetWindowPos(dialog, nullptr, outer.left, outer.top + (client.bottom - client_height) / 2,
+                     outer.right - outer.left, outer.bottom - outer.top + client_height - client.bottom,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        MoveWindow(heading, margin, heading_y, client.right - 2 * margin, app.scale(28), FALSE);
+        MoveWindow(body, margin, body_y, client.right - 2 * margin, measure.bottom + app.scale(2), FALSE);
+
+        for (auto id : {IDYES, IDNO, IDCANCEL}) ShowWindow(GetDlgItem(dialog, id), SW_HIDE);
+        const int button_width = std::min(app.scale(128), (static_cast<int>(client.right) - 2 * margin - app.scale(16)) / 3);
+        int x = client.right - margin - static_cast<int>(confirmation.choices.size()) * (button_width + app.scale(8)) + app.scale(8);
+        for (const auto& [id, text] : confirmation.choices) {
+            const auto child = GetDlgItem(dialog, id);
+            SetWindowTextW(child, text);
+            SetWindowSubclass(child, confirm_button_proc, 1, reinterpret_cast<DWORD_PTR>(&confirmation));
+            MoveWindow(child, x, buttons_y, button_width, button_height, FALSE);
+            ShowWindow(child, SW_SHOWNA);
+            x += button_width + app.scale(8);
+        }
+        SendMessageW(dialog, DM_SETDEFID, static_cast<WPARAM>(confirmation.default_id), 0);
+        SetFocus(GetDlgItem(dialog, confirmation.default_id));
+        return FALSE;
+    }
+    const auto* confirmation = reinterpret_cast<const Confirmation*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!confirmation) return FALSE;
+    const auto& appearance = confirmation->appearance;
+    if (message == WM_CTLCOLORDLG) return reinterpret_cast<INT_PTR>(appearance.background);
+    if (message == WM_CTLCOLORSTATIC) {
+        const auto dc = reinterpret_cast<HDC>(w);
+        SetBkColor(dc, appearance.palette.bg);
+        SetTextColor(dc, GetDlgCtrlID(reinterpret_cast<HWND>(l)) == confirm_heading ?
+                     appearance.palette.text : appearance.palette.secondary);
+        return reinterpret_cast<INT_PTR>(appearance.background);
+    }
+    if (message == WM_CLOSE) { EndDialog(dialog, IDCANCEL); return TRUE; }
+    if (message == WM_COMMAND && HIWORD(w) == BN_CLICKED) {
+        const int id = LOWORD(w);
+        if (id == IDCANCEL || std::any_of(confirmation->choices.begin(), confirmation->choices.end(),
+                                       [id](const auto& item) { return item.first == id; })) {
+            EndDialog(dialog, id);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 }
 
 Window::~Window() {
     if (worker.joinable()) worker.join();
-    for (auto font : {normal_font, title_font, heading_font}) if (font) DeleteObject(font);
-    for (auto brush : {bg_brush, panel_brush, field_brush}) if (brush) DeleteObject(brush);
+    for (auto font : {normal_font, small_font, title_font, heading_font, strong_font}) if (font) DeleteObject(font);
+    for (auto brush : {bg_brush, panel_brush, field_brush, read_only_brush}) if (brush) DeleteObject(brush);
     for (auto photo : photos) if (photo) DeleteObject(photo);
 }
 
@@ -564,7 +680,7 @@ void Window::change_profile(bool add) {
     }
     if (dirty()) prompt += L" 操作成功后将丢弃当前草稿。";
     prompt += L" 程序会先备份鼠标当前配置。";
-    if (ask(operation, prompt, {{IDYES, operation}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
+    if (ask(operation, prompt, {{IDYES, add ? L"新增配置" : L"删除配置"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
         !access_issue().empty()) return;
     auto commit = [this, target = *target, source] {
         if (!access_issue().empty()) return;
@@ -708,7 +824,7 @@ void Window::close_window() {
     if (modal || after_preview) return;
     auto action = close_action;
     if (action == CloseAction::ask) {
-        CloseChoice decision{*this};
+        CloseChoice decision{*this, DialogAppearance(color)};
         modal = true;
         const auto choice = DialogBoxParamW(instance, L"CLOSE_DIALOG", hwnd, close_choice_proc,
                                             reinterpret_cast<LPARAM>(&decision));
@@ -728,25 +844,16 @@ void Window::close_window() {
 /** 配置确认窗口使用显式动作按钮。模态期间仍处理连接变化，但屏蔽主窗口的编辑命令。 */
 int Window::ask(std::wstring_view title_text, std::wstring_view description,
                 const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id) {
-    std::vector<TASKDIALOG_BUTTON> buttons;
-    for (const auto& [id, label] : choices) buttons.push_back({id, label});
-    const std::wstring title_copy(title_text), description_copy(description);
-    TASKDIALOGCONFIG config{};
-    config.cbSize = sizeof(config);
-    config.hwndParent = hwnd;
-    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-    config.pszWindowTitle = L"LG Hub Lite";
-    config.pszMainInstruction = title_copy.c_str();
-    config.pszContent = description_copy.c_str();
-    config.cButtons = static_cast<UINT>(buttons.size());
-    config.pButtons = buttons.data();
-    config.nDefaultButton = default_id;
-    int selected_button = IDCANCEL;
+    Confirmation confirmation{*this, DialogAppearance(color), std::wstring(title_text), std::wstring(description), choices, default_id};
     modal = true;
-    const auto result = TaskDialogIndirect(&config, &selected_button, nullptr, nullptr);
+    const auto result = DialogBoxParamW(instance, L"CONFIRM_DIALOG", hwnd, confirm_proc,
+                                        reinterpret_cast<LPARAM>(&confirmation));
     modal = false;
-    if (FAILED(result)) status_text(L"无法打开确认窗口，操作已取消。", Tone::warning);
-    return SUCCEEDED(result) ? selected_button : IDCANCEL;
+    if (result == -1) {
+        status_text(L"无法打开确认窗口，操作已取消。", Tone::warning);
+        return IDCANCEL;
+    }
+    return static_cast<int>(result);
 }
 
 /** 用系统通知失效当前读数。无线休眠或不改变 USB 端点的变化由显式读取及事务复查覆盖。 */
@@ -895,6 +1002,36 @@ void Window::switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dp
 }
 
 /**
+ * 从无滚动条时的客户区计算两个方向，避免一条滚动条挤出的空间让另一条在放大后残留。
+ * 变更滚动条会同步触发 WM_SIZE，由外层布局统一摆放控件。
+ */
+void Window::update_scrollbars() {
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    static const auto metrics = dpi_api<int(WINAPI*)(int, UINT)>("GetSystemMetricsForDpi");
+    static const auto get_dpi = dpi_api<UINT(WINAPI*)(HWND)>("GetDpiForWindow");
+    const auto frame_dpi = get_dpi ? get_dpi(hwnd) : system_dpi();
+    const int bar_width = metrics ? metrics(SM_CXVSCROLL, frame_dpi) : GetSystemMetrics(SM_CXVSCROLL);
+    const int bar_height = metrics ? metrics(SM_CYHSCROLL, frame_dpi) : GetSystemMetrics(SM_CYHSCROLL);
+    const int width = client.right + (style & WS_VSCROLL ? bar_width : 0);
+    const int height = client.bottom + (style & WS_HSCROLL ? bar_height : 0);
+    const bool narrow = width < scale(min_client_width), short_view = height < scale(min_client_height);
+    const bool horizontal = narrow || (short_view && width - bar_width < scale(min_client_width));
+    const bool vertical = short_view || (narrow && height - bar_height < scale(min_client_height));
+    auto sync = [&](int bar, int minimum, int available, int& offset, bool visible) {
+        const auto page = visible ? std::clamp(MulDiv(available, 96, static_cast<int>(dpi)), 1, minimum - 1) : minimum;
+        const SCROLLINFO info{sizeof(SCROLLINFO), SIF_RANGE | SIF_PAGE | SIF_POS, 0,
+                              minimum - 1, static_cast<UINT>(page), offset, 0};
+        offset = SetScrollInfo(hwnd, bar, &info, TRUE);
+    };
+    updating_scrollbars = true;
+    sync(SB_HORZ, min_client_width, width - (vertical ? bar_width : 0), scroll_x, horizontal);
+    sync(SB_VERT, min_client_height, height - (horizontal ? bar_height : 0), scroll_y, vertical);
+    updating_scrollbars = false;
+}
+
+/**
  * 设备和电源事件只让缓存失效，并用连接代数识别跨拔插返回的旧结果。
  * HID 读取由用户操作或窗口恢复触发，其他消息仅更新窗口、托盘或控件状态。
  */
@@ -948,7 +1085,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_GETMINMAXINFO: {
-        RECT rect{0, 0, scale(760), scale(min_client_height)};
+        RECT rect{0, 0, scale(min_client_width), scale(min_client_height)};
         adjust_window_rect(rect, dpi);
         auto& info = *reinterpret_cast<MINMAXINFO*>(l);
         MONITORINFO monitor{};
@@ -965,14 +1102,28 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         if ((w & 0xfff0) == SC_MINIMIZE) { minimize(); return 0; }
         if ((w & 0xfff0) == SC_RESTORE && IsIconic(hwnd)) { open(); return 0; }
         break;
-    case WM_ERASEBKGND: {
-        RECT rect{};
-        GetClientRect(hwnd, &rect);
-        FillRect(reinterpret_cast<HDC>(w), &rect, bg_brush);
-        rect.left += scale(30); rect.top += scale(content_y(170, MulDiv(rect.bottom, 96, static_cast<int>(dpi))));
-        rect.right -= scale(30); rect.bottom -= scale(106);
-        FillRect(reinterpret_cast<HDC>(w), &rect, panel_brush);
+    case WM_HSCROLL:
+    case WM_VSCROLL:
+        if (!l) { scroll_view(message_id == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(w)); return 0; }
+        break;
+    case WM_MOUSEWHEEL:
+        if (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VSCROLL) {
+            wheel_delta += GET_WHEEL_DELTA_WPARAM(w);
+            while (std::abs(wheel_delta) >= WHEEL_DELTA) {
+                scroll_view(SB_VERT, wheel_delta > 0 ? SB_LINEUP : SB_LINEDOWN);
+                wheel_delta += wheel_delta > 0 ? -WHEEL_DELTA : WHEEL_DELTA;
+            }
+            return 0;
+        }
+        break;
+    case WM_ERASEBKGND:
         return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(hwnd, &paint);
+        paint_background(dc);
+        EndPaint(hwnd, &paint);
+        return 0;
     }
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
@@ -982,21 +1133,32 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         const bool field = message_id != WM_CTLCOLORSTATIC ||
             (GetDlgCtrlID(child) >= dpi_value_first && GetDlgCtrlID(child) < dpi_value_first + 5);
         const auto label = std::find(dpi_labels.begin(), dpi_labels.end(), child);
+        const auto state = std::find(dpi_states.begin(), dpi_states.end(), child);
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
-            child == mapping_preview || child == rate_current || child == modifier_label || label != dpi_labels.end();
+            child == mapping_preview || child == rate_current || child == modifier_label || label != dpi_labels.end() || state != dpi_states.end();
         const auto id = GetDlgCtrlID(child);
+        const bool dpi_input = id >= dpi_value_first && id < dpi_value_first + 5;
+        const bool read_only = dpi_input && (!IsWindowEnabled(child) || (GetWindowLongPtrW(child, GWL_STYLE) & ES_READONLY));
         COLORREF text_color = color.text;
-        if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
+        if (state != dpi_states.end()) {
+            const auto index = static_cast<std::size_t>(state - dpi_states.begin());
+            text_color = dpi_valid[index] ? color.secondary : color.warning;
+        } else if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
         else if (id >= dpi_value_first && id < dpi_value_first + 5) text_color = dpi_tint(static_cast<unsigned>(id - dpi_value_first));
         else if (child == this->message) text_color = status_warning ? color.warning : tone == Tone::ok ? color.ok : color.secondary;
-        else if (child == summary || child == page_hint) text_color = color.secondary;
+        else if (child == summary || child == page_hint || child == device_label || child == profile_label) text_color = color.secondary;
         SetTextColor(dc, text_color);
-        SetBkColor(dc, field ? color.field : panel ? color.panel : color.bg);
-        return reinterpret_cast<LRESULT>(field ? field_brush : panel ? panel_brush : bg_brush);
+        SetBkColor(dc, read_only ? color.read_only : field ? color.field : panel ? color.panel : color.bg);
+        return reinterpret_cast<LRESULT>(read_only ? read_only_brush : field ? field_brush : panel ? panel_brush : bg_brush);
     }
-    case WM_DRAWITEM:
-        draw_item(*reinterpret_cast<const DRAWITEMSTRUCT*>(l), color);
+    case WM_DRAWITEM: {
+        const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(l);
+        // 收起的组合框由自身画完整外框，原生列表项继续在此绘制。
+        if (item.CtlType == ODT_COMBOBOX && (item.itemState & ODS_COMBOBOXEDIT))
+            InvalidateRect(item.hwndItem, nullptr, FALSE);
+        else draw_item(item, color);
         return TRUE;
+    }
     case WM_COMMAND:
         input(LOWORD(w), HIWORD(w));
         return 0;
@@ -1066,7 +1228,7 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const auto dpi = system_dpi();
-    RECT size{0, 0, MulDiv(1032, static_cast<int>(dpi), 96), MulDiv(724, static_cast<int>(dpi), 96)};
+    RECT size{0, 0, MulDiv(1032, static_cast<int>(dpi), 96), MulDiv(744, static_cast<int>(dpi), 96)};
     adjust_window_rect(size, dpi);
     const auto width = std::min(size.right - size.left, work.right - work.left);
     const auto height = std::min(size.bottom - size.top, work.bottom - work.top);
@@ -1082,9 +1244,13 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
     MSG msg{};
     BOOL next = FALSE;
     while ((next = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        const bool tab_key = msg.message == WM_KEYDOWN && msg.wParam == VK_TAB;
+        const auto prior_focus = tab_key ? GetFocus() : nullptr;
         if (app.hidden || !IsDialogMessageW(hwnd, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        } else if (tab_key && prior_focus != GetFocus()) {
+            app.reveal_focus(GetFocus());
         }
     }
     ResetEvent(ready.value);
