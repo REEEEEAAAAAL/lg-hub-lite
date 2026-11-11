@@ -4,10 +4,25 @@
 #include <algorithm>
 #include <cwctype>
 #include <functional>
-#include <iostream>
-#include <iomanip>
 
 namespace lgh {
+namespace {
+/** HID++ 功能索引由会话发现；设备标识按实际设备和固件核对。 */
+Identity read_identity(Protocol& p, std::uint8_t info, std::string name) {
+    require(info, "Device identity feature unavailable", Errc::unsupported);
+    auto ids = p.call(info, 0);
+    require(ids.size() >= 13 && ids[0] > 0 && ids[0] <= 16, "Incomplete device identity", Errc::protocol);
+    Identity identity{std::move(name), {}, {}, {}};
+    identity.unit_id.assign(ids.begin() + 1, ids.begin() + 5);
+    identity.model_id.assign(ids.begin() + 7, ids.begin() + 13);
+    for (std::uint8_t i = 0; i < ids[0]; ++i) {
+        auto fw = p.call(info, 1, std::array<std::uint8_t, 1>{i});
+        require(fw.size() == 16, "Short firmware response", Errc::protocol);
+        identity.firmware.insert(identity.firmware.end(), fw.begin(), fw.end());
+    }
+    return identity;
+}
+}
 HidDevice::HidDevice(HidCollection collection, std::uint8_t index)
     : collection_(std::move(collection)), index_(index) {
     // 同一设备的诊断和保存也不能跨进程交错，避免互相消费 HID++ 响应。
@@ -32,34 +47,6 @@ void HidDevice::set_button_reports(std::uint8_t feature,bool enabled) {
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     require(feature && protocol_->feature(0x8110)==feature,"Button reporting feature changed",Errc::unsupported);
     protocol_->call(feature,enabled ? 1 : 2);
-}
-void HidDevice::observe_buttons(unsigned seconds) {
-    require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");
-    const auto info=button_info();
-    std::cout << "0x8110 feature=" << unsigned(info.feature) << " count=" << unsigned(info.count) << " host map:";
-    for(auto value:info.host_mapping) std::cout << ' ' << unsigned(value);
-    std::cout << "\nPassive observation: no spy start/stop, mode or mapping changes.\n"
-              << "Spy bit indexes are unverified; do not equate them with onboard slots.\n" << std::flush;
-    const auto start=Clock::now(), deadline=start+std::chrono::seconds(seconds);
-    const std::atomic_bool stop{false};
-    std::optional<std::uint16_t> previous;
-    unsigned events=0;
-    while(Clock::now()<deadline) {
-        Bytes report;
-        try { report=transport_->receive(deadline,stop); }
-        catch(const Error& e) { if(e.code==Errc::timeout) break; throw; }
-        auto bits=decode_button_event(report,index_,info.feature,info.count);
-        if(!bits || (previous && *previous==*bits)) continue;
-        auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count();
-        std::cout << ms << "ms held=0x" << std::hex << *bits << std::dec << " spy bits:";
-        for(unsigned i=0;i<info.count;++i) if(*bits&(1u<<i)) std::cout << ' ' << i;
-        std::cout << '\n' << std::flush;
-        previous=bits; ++events;
-    }
-    std::cout << "Observation ended: " << events << " state transitions.\n";
-    if(!events) std::cout << "No passive events received; physical mapping remains unverified.\n";
-    // 本方法在命令结束前使用；调用方随后销毁会话，不能继续使用已超时的接收队列。
-    protocol_.reset(); transport_.reset(); onboard_=0;
 }
 std::optional<unsigned> HidDevice::observe_button(const ButtonInfo& info,unsigned seconds) {
     require(transport_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
@@ -90,7 +77,52 @@ void HidDevice::reconnect() {
 Bytes HidDevice::read_sector(std::uint16_t sector, std::uint16_t size) {
     return read_memory_sector(*protocol_, onboard_, sector, size);
 }
-Snapshot HidDevice::read() {
+Snapshot HidDevice::read() { return read_snapshot_impl(false); }
+Snapshot HidDevice::read_supported() { return read_snapshot_impl(true); }
+
+/** 0x1004 的能力位 1 表示设备提供准确到百分比的读数，状态 1、2 都表示正在充电。 */
+std::optional<BatteryStatus> HidDevice::read_battery() {
+    require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);
+    const auto feature = protocol_->feature(0x1004);
+    if (!feature || !(protocol_->call(feature, 0).at(1) & 2)) return {};
+    const auto status = protocol_->call(feature, 1);
+    if (status.at(0) > 100) return {};
+    return BatteryStatus{status[0], status.at(2) == 1 || status[2] == 2};
+}
+
+/**
+ * G502 X 的 0x2201 可在板载模式直接改变传感器灵敏度。每次都确认运行档位未被实体按键或
+ * 其他工具切换，仅在当前读数仍属于本次预览时继续调整或恢复。
+ */
+void HidDevice::set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
+                                std::optional<std::uint16_t> alternate) {
+    require(live_writes_enabled(), "This build disables device writes", Errc::unsupported);
+    require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);
+    require(supports_dpi(base.caps, value), "Invalid runtime DPI value");
+    auto& p = *protocol_;
+    require(same_device(base.identity, read_identity(p, p.feature(3), base.identity.name)),
+            "Device changed during DPI preview", Errc::conflict);
+    const auto onboard = p.feature(0x8100);
+    const auto dpi = p.feature(0x2201);
+    require(onboard && dpi, "Runtime DPI feature unavailable", Errc::unsupported);
+    auto current = [&] { return be16(p.call(dpi, 2, std::array<std::uint8_t, 1>{0}), 1); };
+    require(p.call(onboard, 2).at(0) == base.mode && p.call(onboard, 4).at(1) == base.active_sector &&
+            p.call(onboard, 11).at(0) == base.dpi_index, "Device changed during DPI preview", Errc::conflict);
+    const auto before = current();
+    if (before == value && value == base.current_dpi) return;
+    require(before == expected || before == alternate, "Device changed during DPI preview", Errc::conflict);
+    if (before == value) return;
+    require(!conflicts_running(), "Close G HUB / Onboard Memory Manager before DPI preview", Errc::conflict);
+    p.call(dpi, 3, std::array<std::uint8_t, 3>{0, static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)});
+    require(current() == value, "Runtime DPI preview verification failed", Errc::protocol);
+}
+
+/**
+ * 先探测协议版本和设备名，区分接收器后的实际鼠标与接收器本身。界面发现仅接受目标型号，
+ * 通用诊断可继续查看其他型号。功能索引由当前会话发现，不能跨设备或重连复用。
+ * 扇区以原始字节返回，格式与 CRC 由配置层判断，以便诊断或显式恢复损坏的单个配置。
+ */
+Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     Snapshot s;
     s.connection = index_ == 0xff ? Connection::wired : Connection::wireless;
@@ -99,19 +131,8 @@ Snapshot HidDevice::read() {
     auto version = p.call(0, 1, ping);
     require(version.at(0) >= 2 && version.at(2) == 0xa5, "Not a HID++ 2.x device", Errc::unsupported);
     s.protocol_version = {version[0], version[1]};
-    for (auto id : {0x0001, 0x0003, 0x0005, 0x2201, 0x8060, 0x8100, 0x1b04})
-        s.feature_indices.emplace(static_cast<std::uint16_t>(id), p.feature(static_cast<std::uint16_t>(id)));
-    auto info = s.feature_indices.at(3), name = s.feature_indices.at(5);
-    require(info && name, "Device identity features unavailable", Errc::unsupported);
-    auto ids = p.call(info, 0);
-    require(ids.size() >= 13 && ids[0] > 0 && ids[0] <= 16, "Incomplete device identity", Errc::protocol);
-    s.identity.unit_id.assign(ids.begin() + 1, ids.begin() + 5);
-    s.identity.model_id.assign(ids.begin() + 7, ids.begin() + 13);
-    for (std::uint8_t i = 0; i < ids[0]; ++i) {
-        auto fw = p.call(info, 1, std::array<std::uint8_t, 1>{i});
-        require(fw.size() == 16, "Short firmware response", Errc::protocol);
-        s.identity.firmware.insert(s.identity.firmware.end(), fw.begin(), fw.end());
-    }
+    const auto name = p.feature(5);
+    require(name, "Device name feature unavailable", Errc::unsupported);
     const auto length = p.call(name, 0).at(0);
     require(length > 0 && length <= 128, "Invalid device name length", Errc::protocol);
     while (s.identity.name.size() < length) {
@@ -119,6 +140,12 @@ Snapshot HidDevice::read() {
         auto count = std::min<std::size_t>(fragment.size(), length - s.identity.name.size());
         s.identity.name.append(reinterpret_cast<const char*>(fragment.data()), count);
     }
+    if (supported_only) require(s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless",
+                               "This application only supports G502 X LIGHTSPEED", Errc::unsupported);
+    s.feature_indices.emplace(5, name);
+    for (auto id : {0x0001, 0x0003, 0x2201, 0x8060, 0x8100, 0x1b04})
+        s.feature_indices.emplace(static_cast<std::uint16_t>(id), p.feature(static_cast<std::uint16_t>(id)));
+    s.identity = read_identity(p, s.feature_indices.at(3), std::move(s.identity.name));
     auto dpi = s.feature_indices.at(0x2201);
     if (dpi) {
         require(p.call(dpi, 0).at(0) == 1, "Multiple sensor format is unsupported", Errc::unsupported);
@@ -165,7 +192,9 @@ void HidDevice::activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_i
     protocol_->call(onboard_, 3, std::array<std::uint8_t, 2>{0, static_cast<std::uint8_t>(sector)});
     if (dpi_index) protocol_->call(onboard_, 12, std::array<std::uint8_t, 1>{*dpi_index});
 }
-bool HidDevice::conflicts_running() {
+bool HidDevice::conflicts_running() { return conflicting_tools_running(); }
+/** 查询瞬时进程列表，失败时报告错误。事务仍须用实际设备读回检测外部更改。 */
+bool conflicting_tools_running() {
     auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     require(snapshot != INVALID_HANDLE_VALUE, "Cannot inspect conflicting processes", Errc::io);
     struct Close { HANDLE handle; ~Close() { CloseHandle(handle); } } close{snapshot};

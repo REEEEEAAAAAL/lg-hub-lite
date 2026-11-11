@@ -2,6 +2,10 @@
 #include <algorithm>
 
 namespace lgh {
+/** 写入前比较原始板载数据与模式、配置和档位，防止陈旧草稿覆盖外部修改。 */
+bool same_save_baseline(const Snapshot& a, const Snapshot& b) {
+    return same_storage(a, b) && a.mode == b.mode && a.active_sector == b.active_sector && a.dpi_index == b.dpi_index;
+}
 SaveResult ConfigService::trial_binding(const Snapshot& base,std::uint16_t sector,unsigned slot,const Action& candidate,const Evidence& evidence) {
     evidence.validate_for(base);
     require(base.mode==1,"Binding acceptance requires existing onboard mode");
@@ -17,8 +21,7 @@ SaveResult ConfigService::save(const Snapshot& base, const Patch& patch, const E
     for (const auto& [slot, action] : patch.buttons) {
         require(std::find(evidence.verified_buttons.begin(), evidence.verified_buttons.end(), slot) != evidence.verified_buttons.end(),
                 "Physical button slot has not been verified", Errc::unsupported);
-        require((action.kind==ActionKind::key && evidence.native_keyboard_verified) ||
-                std::find(evidence.verified_actions.begin(), evidence.verified_actions.end(), action) != evidence.verified_actions.end(),
+        require(evidence.allows_action(action),
                 "Exact native action has not been verified on device", Errc::unsupported);
     }
     Snapshot target = base;
@@ -49,6 +52,12 @@ SaveResult ConfigService::restore(const Snapshot& base, const Snapshot& backup, 
     // 原始备份恢复仅恢复选定配置扇区；不写目录、宏存储区，也不解析任何宏指令。
     return transact(base, target, evidence, sector, allow_mode_switch, {}, true);
 }
+/**
+ * base 是编辑前的完整快照，target 是在该快照上应用补丁或替换单个恢复扇区的预期结果。
+ * 先持久化并核对原始备份，再比较设备状态，避免备份耗时期间覆盖外部修改。
+ * 只写目标扇区，逐字节读回后才激活。设备异常时用新会话核实状态，调用方据此区分
+ * 原数据保持、已持久化但激活待核实和写入待核实。完整验证后的快照可作为下一次编辑的基准。
+ */
 SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target, const Evidence& evidence,
                                   std::uint16_t sector, bool allow_mode_switch, std::optional<std::uint8_t> dpi_index, bool restoring) {
     evidence.validate_for(base, restoring ? std::optional<std::uint16_t>(sector) : std::nullopt);
@@ -58,17 +67,15 @@ SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target,
     require(base.mode == 1 || allow_mode_switch, "Saving uses onboard mode; explicit mode-switch confirmation required");
     require(!device_.conflicts_running(), "Close G HUB / Onboard Memory Manager before saving", Errc::conflict);
     auto fresh = device_.read();
-    require(same_storage(base, fresh) && base.mode == fresh.mode && base.active_sector == fresh.active_sector &&
-            base.dpi_index == fresh.dpi_index, "Device changed; reload before saving", Errc::conflict);
+    require(same_save_baseline(base, fresh), "Device changed; reload before saving", Errc::conflict);
     const bool changed = base.sectors.at(sector) != target.sectors.at(sector);
     const bool activate = changed || base.active_sector != sector || base.mode != 1 || (dpi_index && *dpi_index != base.dpi_index);
-    if (!activate) return {SaveState::unchanged, "No changes; no backup or device write", {}};
+    if (!activate) return {SaveState::unchanged, "No changes; no backup or device write", {}, std::move(fresh)};
     const auto backup = backups_.persist(fresh);
     // 备份可能耗时：在第一条变更命令之前再检查一次外部进程和设备快照。
     require(!device_.conflicts_running(), "Conflicting application started; device not written", Errc::conflict);
     auto before_write = device_.read();
-    require(same_storage(fresh, before_write) && fresh.mode == before_write.mode &&
-            fresh.active_sector == before_write.active_sector && fresh.dpi_index == before_write.dpi_index,
+    require(same_save_baseline(fresh, before_write),
             "Device changed during backup; device not written", Errc::conflict);
     auto verify_storage = [&](const Snapshot& readback) { return same_storage(target, readback); };
     if (changed) {
@@ -114,6 +121,7 @@ SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target,
             auto expected = static_cast<std::uint16_t>(data[offset] | (data[offset + 1] << 8));
             require(expected && running.current_dpi == expected, "Runtime DPI verification failed", Errc::protocol);
         }
+        return {SaveState::success, "Persisted, byte-for-byte readback and runtime state verified", backup, std::move(running)};
     } catch (const std::exception& e) {
         // 激活命令同样不能自动重发；重新读取后分别报告持久化与运行状态。
         try {
@@ -123,6 +131,5 @@ SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target,
         } catch (const std::exception&) { /* 保存结果必须保留不确定性。 */ }
         return {SaveState::uncertain, std::string("Activation/storage requires verification: ") + e.what(), backup};
     }
-    return {SaveState::success, "Persisted, byte-for-byte readback and runtime state verified", backup};
 }
 }

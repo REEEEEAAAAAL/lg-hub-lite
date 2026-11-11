@@ -50,3 +50,19 @@ THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+## Windows build runtime
+
+The MinGW-w64 Release build links GCC and MinGW-w64 runtime components statically.
+The runtime notices shipped under `licenses/` come from the
+[MinGW-w64 14.0.0 runtime](https://github.com/mingw-w64/mingw-w64/tree/v14.0.0/COPYING.MinGW-w64-runtime),
+[winpthreads 14.0.0](https://github.com/mingw-w64/mingw-w64/blob/v14.0.0/mingw-w64-libraries/winpthreads/COPYING),
+and [GCC 16.2.0](https://github.com/gcc-mirror/gcc/tree/releases/gcc-16.2.0) source releases.
+
+## Device photographs
+
+The G502 X LIGHTSPEED black top and left-side product images are © Logitech.
+The embedded bitmap resources are trimmed and resampled from the official
+[top view](https://resource.logitechg.com/w_700,c_limit,f_png/content/dam/gaming/en/products/g502x-lightspeed/gallery/g502x-lightspeed-gallery-2-black.png)
+and [left view](https://resource.logitechg.com/w_700,c_limit,f_png/content/dam/gaming/en/products/g502x-lightspeed/gallery/g502x-lightspeed-gallery-4-black.png).
+The left view is rotated so the front of the mouse faces up.

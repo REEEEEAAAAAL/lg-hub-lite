@@ -1,0 +1,149 @@
+#pragma once
+#include "gui_backend.hpp"
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <thread>
+#include <variant>
+
+namespace lgh::gui {
+inline constexpr auto window_class = L"LGHubLite.Editor.Window";
+inline constexpr auto instance_name = L"Local\\LGHubLite.Editor.Instance";
+inline constexpr auto ready_name = L"Local\\LGHubLite.Editor.Ready";
+inline constexpr auto open_message_name = L"LGHubLite.Editor.Open";
+inline constexpr UINT work_done = WM_APP + 1, tray_event = WM_APP + 2;
+
+enum Id {
+    device_id = 100, profile_id, evidence_id, reload_id, save_id, restore_id, discard_id,
+    dpi_tab, mapping_tab, rate_tab, default_id, shift_id, activate_id, slot_id, action_id,
+    top_view_id, side_view_id,
+    dpi_value_first = 130, dpi_enable_first = 140, diagram_first = 150, modifier_first = 170, rate_first = 190
+};
+enum class Page { dpi, mapping, rate };
+enum class MouseView { top, side };
+enum class Tone { normal, ok, warning };
+struct Failure { std::wstring message; std::optional<Errc> code; };
+struct ReadOutcome { Scan scan; std::optional<Evidence> evidence; std::wstring evidence_note; };
+struct ImportedEvidence { Evidence evidence; std::filesystem::path path; bool remembered; };
+struct DpiPreview {
+    std::uint16_t value;
+    std::optional<std::uint8_t> slot; // 空档位表示恢复预览前的运行 DPI。
+};
+using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, Failure>;
+
+/**
+ * UI 线程拥有窗口、当前快照和草稿。单个工作线程只处理操作请求，结束后通过消息交还结果。
+ * base 是草稿基准，devices 是最近读回的候选列表。两者分开保存，避免读取结果覆盖未提交的修改。
+ */
+struct Window {
+    HWND hwnd = nullptr;
+    HINSTANCE instance;
+    EditorBackend& backend;
+    UINT dpi = 96, open_message = 0, taskbar_created = 0;
+    HDEVNOTIFY device_notice = nullptr;
+    bool hidden = false, has_tray = false, modal = false;
+    bool close_pending = false, close_after_save = false, refresh_pending = false;
+    bool busy = false, writing = false, fresh = false, conflicting = false;
+    CloseAction close_action = CloseAction::ask;
+    unsigned connection_epoch = 0, job_epoch = 0;
+    std::thread worker;
+    Outcome outcome;
+    std::vector<ConnectedDevice> devices;
+    std::optional<std::size_t> selected;
+    std::optional<ConnectedDevice> base;
+    std::optional<Evidence> evidence;
+    std::filesystem::path evidence_path;
+    std::wstring evidence_note;
+    std::optional<std::uint16_t> damaged;
+    std::uint16_t sector = 0;
+    std::optional<EditorDraft> draft;
+    std::array<std::wstring, 5> dpi_text;
+    std::array<bool, 5> dpi_valid{true, true, true, true, true};
+    unsigned slot = 0;
+    Page page = Page::dpi;
+    MouseView mouse_view = MouseView::top;
+    std::wstring status;
+    Tone tone = Tone::normal;
+    bool status_warning = false;
+
+    struct Palette {
+        COLORREF bg, panel, plot, field, border, text, secondary, accent, accent_bg, warning, ok;
+    } color{};
+    std::array<HWND, 220> controls{};
+    HWND title{}, summary{}, battery{}, battery_icon{}, message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
+         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{};
+    std::array<HWND, 5> dpi_labels{}, dpi_fields{};
+    std::vector<HWND> fonts;
+    HFONT normal_font{}, title_font{}, heading_font{};
+    HBRUSH bg_brush{}, panel_brush{}, field_brush{};
+    std::array<HBITMAP, 2> photos{};
+    std::vector<std::uint16_t> profiles;
+    std::vector<std::uint8_t> dpi_slots;
+    std::vector<Action> actions;
+    std::vector<unsigned> rates;
+    unsigned marker = 0;
+    int dragging = -1;
+    int drag_offset = 0, drag_origin = 0;
+    std::optional<DpiPreview> queued_preview, preview_job, live_preview;
+    std::optional<std::uint16_t> unverified_preview;
+    std::function<void()> after_preview;
+    bool preview_blocked = false, preview_restore_failed = false;
+    bool rendering = false;
+
+    explicit Window(HINSTANCE module, EditorBackend& source) : instance(module), backend(source) {}
+    ~Window();
+    LRESULT dispatch(UINT, WPARAM, LPARAM);
+    void create_view();
+    void set_fonts();
+    void theme();
+    void layout_view();
+    void layout_rates();
+    void layout_mouse();
+    void render();
+    void render_status();
+    void paint_marker_track(HWND, HDC);
+    void paint_battery(HWND, HDC) const;
+    void paint_close_checkbox(HWND, HDC, const Palette&) const;
+    void paint_mouse(HWND, HDC);
+    void hit_mouse(HWND, POINT);
+    HBITMAP mouse_photo();
+    void draw_item(const DRAWITEMSTRUCT&, const Palette&) const;
+    void input(int id, int notification);
+    bool can_edit_dpi() const;
+    std::optional<unsigned> applied_dpi_slot() const;
+    void select_dpi(unsigned index, std::uint16_t value, bool preview);
+    void run_preview(DpiPreview);
+    /** 先结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后该操作。 */
+    bool stop_preview(std::function<void()> next);
+    int scale(int logical) const { return MulDiv(logical, static_cast<int>(dpi), 96); }
+    int content_y(int logical, int height) const { return MulDiv(logical, std::min(height, 674) - 106, 432); }
+    HWND control(int id) const { return controls.at(static_cast<std::size_t>(id)); }
+
+    void start(std::function<Outcome()> job, bool write = false);
+    void read();
+    void accept_result();
+    void choose_evidence();
+    void save(bool exit = false);
+    void restore();
+    void discard();
+    void adopt(std::optional<std::size_t> index, std::uint16_t preferred_sector = 0);
+    void set_profile(std::uint16_t target);
+    void close_window();
+    void request_close();
+    bool abandon(std::wstring_view reason, bool offer_save = false);
+    void status_text(std::wstring text, Tone style = Tone::normal);
+    void connection_changed();
+    bool dirty() const;
+    bool matches_latest() const;
+    bool evidence_matches() const;
+    std::wstring access_issue() const;
+    std::wstring validation_issue() const;
+    bool add_tray();
+    void remove_tray();
+    void minimize();
+    void open();
+    void tray_menu(POINT point);
+    int ask(std::wstring_view title, std::wstring_view description,
+            const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id);
+};
+}

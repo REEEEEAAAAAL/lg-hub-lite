@@ -1,10 +1,20 @@
 # LG Hub Lite
 
-面向 Windows 10/11 x64、G502 X LIGHTSPEED 的原生 C++20 工程。
-当前包含只读诊断、配置补丁、备份、保存与恢复服务、命令行及中文实机验收窗口；配置界面与托盘属于阶段三。
+面向 Windows 10/11 x64、G502 X LIGHTSPEED 的原生 C++20 配置工具，支持 USB 有线和 LIGHTSPEED 接收器。
+图形界面提供 DPI、按键映射和回报率页面，统一通过板载配置服务保存或恢复。
 已完成有线/无线读取、11 个实体按键核对，以及 DPI、回报率、媒体键映射的实机保存、断电保持和备份恢复。
 默认构建关闭实机写入；实际可保存的槽位和动作由本机验收记录决定。
 不包含宏、灯效、输入模拟、全局监听、网络服务或后台轮询。
+
+## 使用配置窗口
+
+1. 解压便携包，运行 `LG Hub Lite.exe`。窗口显示最近一次读取的连接方式、运行 DPI、回报率和生效配置。设备报告电量时，右上角显示百分比和电池图标，充电时图标内显示闪电。鼠标休眠时先唤醒，再点「重新读取」。
+2. 写入版首次使用时，点「选取验收文件夹」，选择含 `wired.lghsnap`、`wireless.lghsnap` 和 `acceptance.txt` 的本机文件夹。双连接文件应来自同一鼠标与固件。程序在当前 Windows 用户下记住文件夹路径。
+3. 选择设备和要编辑的板载配置。在 DPI 页点选彩色档位，拖动时可实时试用新的灵敏度，也可以直接键入数值。下划线标记正在生效或试用的档位。默认和 Shift 档位可单独设置。按键页提供实物俯视图和左侧视图，可点图上的热点、引线标签或右侧下拉列表选择实体键。键盘动作通过下拉列表及修饰键按钮选择。回报率页只提供当前设备可保存的档位。
+4. 点击「保存到鼠标」提交板载草稿，并启用编辑的配置和选中的 DPI 档位。主机模式下需确认切换到板载模式。只切换配置时，可用「设为生效配置」建立草稿后保存。放弃草稿、重新读取或隐藏窗口会结束试用并恢复试用前的运行 DPI。
+5. 从「恢复备份」选择同一设备的原始备份并确认目标配置。自动备份位于 `%LOCALAPPDATA%\LGHubLite\backups`。状态待核实时先重新读取，再决定是否恢复。
+
+最小化将窗口隐藏到托盘，双击托盘图标或再次启动程序可恢复窗口。点击关闭按钮可选择「退出程序」或「隐藏到系统托盘」，也可为当前 Windows 用户记住选择。退出程序时会处理未保存的草稿，保存进行中会等操作结束。外部配置变化时，界面保留旧草稿，放弃后可载入最新读取的配置。
 
 ## 构建与测试
 
@@ -17,6 +27,18 @@ cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
+构建目录包含 `LG Hub Lite.exe`（配置窗口）、`lghub-lite-cli.exe`（下文的诊断 CLI）和测试程序。
+默认构建为只读版。使用已核验的本地验收材料后，可构建写入版并整理便携目录。
+
+```powershell
+cmake -S . -B build-hardware -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DLGH_ENABLE_DEVICE_WRITES=ON
+cmake --build build-hardware -j 4
+ctest --test-dir build-hardware --output-on-failure
+cmake --install build-hardware --prefix build-release/portable
+```
+
+便携目录包含图形 EXE、说明及许可证。实机验收材料、快照、备份和诊断 CLI 保留在本机。
+
 MSVC 构建使用 `cmake -S . -B build-msvc -A x64`，随后
 `cmake --build build-msvc --config Release` 和
 `ctest --test-dir build-msvc -C Release --output-on-failure`。
@@ -26,10 +48,10 @@ MSVC 路径尚未在本机验证。两种工具链均配置为静态 C++ 运行�
 ## 只读诊断
 
 ```powershell
-.\build\lghub-lite.exe enumerate
-.\build\lghub-lite.exe diagnose 1 1 docs/internal/wireless.lghsnap
-.\build\lghub-lite.exe diagnose <集合序号> 255 docs/internal/wired.lghsnap
-.\build\lghub-lite.exe inspect docs/internal/wireless.lghsnap
+.\build\lghub-lite-cli.exe enumerate
+.\build\lghub-lite-cli.exe diagnose 1 1 docs/internal/wireless.lghsnap
+.\build\lghub-lite-cli.exe diagnose <集合序号> 255 docs/internal/wired.lghsnap
+.\build\lghub-lite-cli.exe inspect docs/internal/wireless.lghsnap
 ```
 
 集合序号由本次 `enumerate` 输出确定，选择支持 20 字节输入/输出的厂商集合。
@@ -45,9 +67,9 @@ MSVC 路径尚未在本机验证。两种工具链均配置为静态 C++ 运行�
 物理按键核对可使用以下只读诊断：
 
 ```powershell
-.\build\lghub-lite.exe button-info <集合> <设备索引>
-.\build\lghub-lite.exe observe-buttons <集合> <设备索引> 60
-.\build\lghub-lite.exe verify-buttons <集合> <设备索引> docs/internal/new-button-log.txt
+.\build\lghub-lite-cli.exe button-info <集合> <设备索引>
+.\build\lghub-lite-cli.exe observe-buttons <集合> <设备索引> 60
+.\build\lghub-lite-cli.exe verify-buttons <集合> <设备索引> docs/internal/new-button-log.txt
 ```
 
 后者最多被动接收 60 秒，显示设备已有的 `0x8110` 按键位图和相对时间。
@@ -88,7 +110,7 @@ button 1 key 6 3
 快捷键只使用原生单次绑定，不存在宏序列转换。
 
 ```powershell
-.\build\lghub-lite.exe draft docs/internal/wireless.lghsnap docs/internal/change.txt docs/internal/draft.lghsnap
+.\build\lghub-lite-cli.exe draft docs/internal/wireless.lghsnap docs/internal/change.txt docs/internal/draft.lghsnap
 ```
 
 该命令打印变化字节（含 CRC）并生成本地草稿，不打开 HID 设备。
@@ -99,7 +121,7 @@ button 1 key 6 3
 实机写入须先完成有线、无线稳定捕获，并运行：
 
 ```powershell
-.\build\lghub-lite.exe compare docs/internal/wired.lghsnap docs/internal/wireless.lghsnap
+.\build\lghub-lite-cli.exe compare docs/internal/wired.lghsnap docs/internal/wireless.lghsnap
 ```
 
 两份捕获应来自同一设备、固件和相同配置。
@@ -112,12 +134,12 @@ button 1 key 6 3
 原生键码及修饰符报告格式经过实体输入验证后，可用 `native-keyboard-confirmed` 授权编码器范围内的单键及快捷键。
 该记录只覆盖键盘绑定；鼠标、媒体、DPI/配置动作和禁用仍按具体动作验收。
 
-完成上述门槛后，才使用 `-DLGH_ENABLE_DEVICE_WRITES=ON` 重新配置并构建。
+完成上述门槛后，使用 `-DLGH_ENABLE_DEVICE_WRITES=ON` 重新配置并构建。
 该选项不会取消运行时的双连接、设备身份、格式、布局和动作检查。
 
 ```powershell
-.\build\lghub-lite.exe save <集合> <设备索引> <最新原始快照> <补丁文件> <有线快照> <无线快照> <验收文件> --use-onboard
-.\build\lghub-lite.exe restore <集合> <设备索引> <最新原始快照> <原始备份> <目标扇区> <有线快照> <无线快照> <验收文件> --use-onboard
+.\build\lghub-lite-cli.exe save <集合> <设备索引> <最新原始快照> <补丁文件> <有线快照> <无线快照> <验收文件> --use-onboard
+.\build\lghub-lite-cli.exe restore <集合> <设备索引> <最新原始快照> <原始备份> <目标扇区> <有线快照> <无线快照> <验收文件> --use-onboard
 ```
 
 `--use-onboard` 明确同意切换至鼠标内置配置；原本就在板载模式时可省略。
@@ -146,7 +168,7 @@ Windows 传输同时接收同一物理接口的短/长 HID++ 集合，避免漏�
 启用写入的构建另提供有限的实机测试入口：
 
 ```powershell
-.\build-hardware\lghub-lite.exe acceptance <集合> <设备索引> <有线快照> <无线快照> <验收文件> <新日志路径> [起始项目序号] [结束项目序号]
+.\build-hardware\lghub-lite-cli.exe acceptance <集合> <设备索引> <有线快照> <无线快照> <验收文件> <新日志路径> [起始项目序号] [结束项目序号]
 ```
 
 此计划针对已核对的配置 1/2、音量键槽位 9/10 及原始 DPI 布局，运行前应核实布局。
@@ -162,7 +184,7 @@ Windows 传输同时接收同一物理接口的短/长 HID++ 集合，避免漏�
 ## 验证范围
 
 CTest 包含协议匹配、错误与超时、取消/断连、255 字节末块处理、CRC、
-DPI/回报率/绑定编解码、字节保留、备份和保存/恢复失败注入测试。
+DPI/回报率/绑定编解码、字节保留、备份和保存/恢复失败注入测试，以及草稿、外部变化和写入结果的界面状态测试。
 合成测试样本使用实机确认的描述符和字段偏移，不包含原始设备 ID 或私人配置。
 本机有线和无线均通过原生按键动作、DPI 设置和四档回报率的实机验证，以及断电、重插接收器和备份恢复检查。
 全部 6 个配置扇区已核对至原始备份。频率实测及按键异常记录见 [实机验证](docs/testing.md)。

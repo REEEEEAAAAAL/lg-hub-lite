@@ -1,5 +1,6 @@
 #include "lgh/core.hpp"
 #include <algorithm>
+#include <bit>
 #include <sstream>
 
 namespace lgh {
@@ -126,11 +127,49 @@ static std::array<std::uint8_t, 4> encode(const Action& a) {
     }
     throw Error(Errc::invalid, "Unknown action");
 }
-static bool supports_dpi(const Capabilities& c, std::uint16_t value) {
+/** 校验可用 DPI。步进能力按设备最小值计算，离散能力要求值出现在列表中。 */
+bool supports_dpi(const Capabilities& c, std::uint16_t value) {
     if (c.dpi_values.empty()) return false;
     if (!c.dpi_step) return std::find(c.dpi_values.begin(), c.dpi_values.end(), value) != c.dpi_values.end();
     const auto [low, high] = std::minmax_element(c.dpi_values.begin(), c.dpi_values.end());
     return value >= *low && value <= *high && (value - *low) % c.dpi_step == 0;
+}
+/** 能力位对应毫秒周期，界面只列出可由现有 Hz 补丁精确表达的档位。 */
+std::vector<unsigned> supported_rates(const Capabilities& caps) {
+    std::vector<unsigned> rates;
+    for (unsigned ms = 8; ms > 0; --ms)
+        if (1000 % ms == 0 && (caps.rate_mask & (1u << (ms - 1)))) rates.push_back(1000 / ms);
+    return rates;
+}
+/** 解析已校验配置供界面显示。普通绑定只有能原样编码时才解释，未知字节交给扇区补丁保留。 */
+ProfileSettings profile_settings(const Snapshot& s, std::uint16_t sector) {
+    validate_snapshot(s);
+    const auto enabled = enabled_profiles(s);
+    require(std::find(enabled.begin(), enabled.end(), sector) != enabled.end(), "Target profile is disabled or missing");
+    const auto& data = s.sectors.at(sector);
+    ProfileSettings settings{{{}, data[1], data[2]}, data[0] && 1000u % data[0] == 0 ? 1000u / data[0] : 0, {}};
+    for (std::size_t i = 0; i < settings.dpi.values.size(); ++i)
+        settings.dpi.values[i] = static_cast<std::uint16_t>(data[3 + 2 * i] | (data[4 + 2 * i] << 8));
+    for (unsigned i = 0; i < layout(s).buttons; ++i) {
+        const auto bytes = std::span(data).subspan(32 + 4 * i, 4);
+        const auto value = be16(bytes, 2);
+        std::optional<Action> action;
+        if (bytes[0] == 0xff) action = Action{ActionKind::disabled};
+        else if (bytes[0] == 0x90) action = Action{ActionKind::special, bytes[1]};
+        else if (bytes[0] == 0x80) {
+            if (bytes[1] == 1 && std::has_single_bit(value))
+                action = Action{ActionKind::mouse, static_cast<std::uint16_t>(std::countr_zero(value) + 1)};
+            else if (bytes[1] == 2) action = Action{ActionKind::key, bytes[3], bytes[2]};
+            else if (bytes[1] == 3) action = Action{ActionKind::media, value};
+        }
+        // 只解释可按原样编码的普通层绑定，保留含未知参数的原始动作。
+        if (action) try {
+            const auto encoded = encode(*action);
+            if (!std::equal(bytes.begin(), bytes.end(), encoded.begin())) action.reset();
+        } catch (const Error&) { action.reset(); }
+        settings.buttons.push_back(action);
+    }
+    return settings;
 }
 Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     validate_snapshot(s);
@@ -183,5 +222,16 @@ void Evidence::validate_for(const Snapshot& current, std::optional<std::uint16_t
             "Both wired and wireless captures are required", Errc::unsupported);
     require(same_storage(wired, wireless), "Connection captures differ; repeat stable read-only validation", Errc::unsupported);
     require(same_device(wired.identity, current.identity) && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
+}
+/** 复用板载编码器判断字段是否合法，用于构建动作选择列表。实际写入另需验收证据。 */
+bool encodable_action(const Action& action) {
+    try { (void)encode(action); }
+    catch (const Error&) { return false; }
+    return true;
+}
+/** 判定验收记录覆盖范围；具体动作参数由配置编码器校验。 */
+bool Evidence::allows_action(const Action& action) const {
+    return (action.kind == ActionKind::key && native_keyboard_verified) ||
+        std::find(verified_actions.begin(), verified_actions.end(), action) != verified_actions.end();
 }
 }

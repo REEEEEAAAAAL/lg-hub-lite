@@ -1,0 +1,50 @@
+#pragma once
+#include "lgh/windows.hpp"
+#include "lgh/editor.hpp"
+#include <windows.h>
+
+namespace lgh::gui {
+struct ConnectedDevice {
+    HidCollection collection;
+    std::uint8_t index;
+    Snapshot snapshot;
+    std::optional<BatteryStatus> battery{};
+};
+enum class CloseAction : DWORD { ask, exit, tray };
+struct Scan {
+    std::vector<ConnectedDevice> devices;
+    bool conflicting_tools = false;
+    std::wstring note;
+};
+/** 工作线程独占的事务输入。base 来自编辑前读回，restore_from 非空时 patch 只提供目标扇区。 */
+struct WriteRequest {
+    ConnectedDevice base;
+    Evidence evidence;
+    Patch patch;
+    std::optional<std::uint8_t> active_dpi;
+    std::filesystem::path restore_from;
+    bool allow_mode_switch;
+};
+
+/** 窗口只处理草稿和状态；后端在单次操作中拥有 HID 会话，并在返回结果前关闭它。 */
+struct EditorBackend {
+    virtual ~EditorBackend() = default;
+    virtual Scan scan() = 0;
+    virtual SaveResult write(const WriteRequest&) = 0;
+    /** 运行 DPI 调整独立于扇区写入，调用方保存原 DPI 以便撤销。 */
+    virtual void preview_dpi(const ConnectedDevice&, std::uint16_t expected, std::uint16_t value,
+                             std::optional<std::uint16_t> alternate) = 0;
+    virtual Evidence load_evidence(const std::filesystem::path&) = 0;
+    virtual std::filesystem::path evidence_location() = 0;
+    /** 保存文件夹路径供当前 Windows 用户下次运行使用，原始证据仍保留在选定位置。 */
+    virtual bool remember_evidence(const std::filesystem::path&) = 0;
+    virtual CloseAction close_preference() = 0;
+    virtual bool remember_close(CloseAction) = 0;
+    virtual bool writes_enabled() const = 0;
+};
+
+std::unique_ptr<EditorBackend> make_live_backend();
+/** 启动窗口消息循环，或向当前桌面上已经运行的实例发出打开请求。 */
+int run_editor(HINSTANCE, EditorBackend&);
+std::wstring widen(std::string_view text);
+}

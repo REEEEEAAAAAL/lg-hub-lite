@@ -106,10 +106,24 @@ struct Action {
     std::uint8_t modifiers = 0;
     bool operator==(const Action&) const = default;
 };
+/** 只检查动作的协议编码范围，调用方仍须检查设备验收记录与物理槽位。 */
+bool encodable_action(const Action&);
 struct DpiPatch {
     std::array<std::uint16_t, 5> values;
     std::uint8_t default_index, shift_index;
+    bool operator==(const DpiPatch&) const = default;
 };
+struct ProfileSettings {
+    DpiPatch dpi;
+    unsigned rate_hz;
+    std::vector<std::optional<Action>> buttons;
+};
+/** 读取已启用配置的普通层。未知绑定没有可编辑动作，仍由原始扇区保留。 */
+ProfileSettings profile_settings(const Snapshot&, std::uint16_t sector);
+/** 按设备报告的步长或离散列表校验 DPI 数值。 */
+bool supports_dpi(const Capabilities&, std::uint16_t value);
+/** 返回设备能力中可按板载整数周期精确编码的 Hz 档位，按频率递增排序。 */
+std::vector<unsigned> supported_rates(const Capabilities&);
 struct Patch {
     std::uint16_t sector = 0;
     std::optional<DpiPatch> dpi;
@@ -127,7 +141,11 @@ struct Evidence {
     bool physical_layout_verified = false;
     bool native_keyboard_verified = false; // 原生键码及修饰符报告格式经过实体输入验收。
     void validate_for(const Snapshot&, std::optional<std::uint16_t> damaged_sector = {}) const;
+    /** 原生键盘格式的验收覆盖编码器范围，其他动作必须逐项验收。字段编码由 apply_patch 校验。 */
+    bool allows_action(const Action&) const;
 };
+/** 判断旧草稿能否继续使用。比较完整存储和运行选择，允许同一设备在两种已知连接之间切换。 */
+bool same_save_baseline(const Snapshot&, const Snapshot&);
 Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
                        const std::filesystem::path& acceptance);
 struct Device {
@@ -148,6 +166,8 @@ struct SaveResult {
     SaveState state;
     std::string detail;
     std::filesystem::path backup;
+    // 仅在事务验证成功或原配置已一致时携带真实读回；界面用它替换草稿基准。
+    std::optional<Snapshot> verified_snapshot = {};
 };
 class ConfigService {
     Device& device_;

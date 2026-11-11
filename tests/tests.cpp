@@ -1,4 +1,5 @@
 #include "lgh/core.hpp"
+#include "lgh/editor.hpp"
 #include <algorithm>
 #include <deque>
 #include <fstream>
@@ -115,7 +116,7 @@ void service_tests(std::vector<Test>& tests) {
         FakeDevice d; FakeBackup b; ConfigService service(d,b); auto base=d.state;
         b.on_backup=[&] { d.events.push_back("backup"); };
         auto r=service.save(base,rate_patch(),evidence(base));
-        check(r.state==SaveState::success && b.calls==1 && b.saved==base && d.writes==1 && d.activations==1,"Save result");
+        check(r.state==SaveState::success && r.verified_snapshot==d.state && b.calls==1 && b.saved==base && d.writes==1 && d.activations==1,"Save result");
         auto backup=std::find(d.events.begin(),d.events.end(),"backup");
         auto write=std::find(d.events.begin(),d.events.end(),"write");
         auto activate=std::find(d.events.begin(),d.events.end(),"activate");
@@ -567,6 +568,42 @@ int main() {
         check(apply_patch(base,patch)==raw,"Unchanged native special action changed its parameters");
         patch.buttons[9]={ActionKind::special,5}; auto changed=apply_patch(base,patch);
         check(changed[69]==5 && changed[70]==0 && changed[71]==0,"DPI cycle parameters differ from native binding format");
+    }});
+    tests.push_back({"editor draft encodes only changed fields and preserves opaque bindings", [] {
+        const auto snapshot = sample();
+        const auto& raw = snapshot.sectors.at(1);
+        EditorDraft draft(profile_settings(snapshot, 1));
+        check(!draft.dirty() && !draft.original.buttons.at(5) && draft.original.buttons.at(0) == Action{ActionKind::mouse, 1},
+              "Profile decoding misidentified a binding");
+        draft.dpi.values[4] = snap_dpi(snapshot.caps, 4337);
+        draft.rate_hz = supported_rates(snapshot.caps).at(2);
+        draft.set_binding(9, Action{ActionKind::key, 6, 3});
+        const auto changed = apply_patch(snapshot, draft.patch(1));
+        check(draft.dirty() && draft.dpi.values[4] == 4350 && draft.rate_hz == 500 &&
+            std::equal(raw.begin() + 96, raw.end() - 2, changed.begin() + 96) &&
+            std::equal(raw.begin() + 52, raw.begin() + 56, changed.begin() + 52), "Draft corrupted preserved data");
+        draft.set_binding(9, {});
+        draft.dpi = draft.original.dpi;
+        draft.rate_hz = draft.original.rate_hz;
+        check(!draft.dirty() && apply_patch(snapshot, draft.patch(1)) == raw, "Reverting the draft changed storage");
+    }});
+    tests.push_back({"editor baseline compares runtime selection and full storage", [] {
+        auto prior = sample(), current = prior;
+        current.connection = Connection::wired;
+        check(same_save_baseline(prior, current), "A compatible connection change invalidated the draft");
+        current.dpi_index = 1;
+        check(!same_save_baseline(prior, current), "A different runtime selection was accepted");
+        current.dpi_index = prior.dpi_index;
+        current.sectors.at(2)[17] ^= 1;
+        check(!same_save_baseline(prior, current), "An external change to another profile was accepted");
+    }});
+    tests.push_back({"editor offers only valid single-profile CRC recovery", [] {
+        auto snapshot = sample();
+        check(!recoverable_sector(snapshot), "Healthy configuration was flagged as damaged");
+        snapshot.sectors.at(2)[11] ^= 1;
+        check(recoverable_sector(snapshot) == 2, "Recoverable profile was not identified");
+        snapshot.sectors.at(1)[11] ^= 1;
+        check(!recoverable_sector(snapshot), "Multiple corrupt sectors were considered recoverable");
     }});
     unsigned failed=0;
     for (const auto& [name,test] : tests) {
