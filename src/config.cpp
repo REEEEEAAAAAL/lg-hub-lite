@@ -98,7 +98,8 @@ std::string describe_binding(std::span<const std::uint8_t> b) {
         if (b[1] == 2) return "key " + std::to_string(b[3]) + " modifiers " + std::to_string(b[2]);
         if (b[1] == 3) return "media usage " + std::to_string(be16(b, 2));
     }
-    if (b[0] == 0x90 && b[1] >= 1 && b[1] <= 10) return "device action " + std::to_string(b[1]);
+    if (b[0] == 0x90 && b[1] >= 1 && b[1] <= 10 && b[2]==0 && b[3]==0)
+        return "device action " + std::to_string(b[1]);
     return "existing binding (unsupported for editing)";
 }
 static std::array<std::uint8_t, 4> encode(const Action& a) {
@@ -117,7 +118,8 @@ static std::array<std::uint8_t, 4> encode(const Action& a) {
         return {0x80, 3, static_cast<std::uint8_t>(a.value >> 8), static_cast<std::uint8_t>(a.value)};
     case ActionKind::special:
         require(a.value >= 1 && a.value <= 10 && a.modifiers == 0, "Unsupported device action");
-        return {0x90, static_cast<std::uint8_t>(a.value), 0xff, 0xff};
+        // 本机原生 DPI/配置动作使用零保留字节和 profile 参数；0xff 不能当作任意填充值。
+        return {0x90, static_cast<std::uint8_t>(a.value), 0, 0};
     case ActionKind::disabled:
         require(a.value == 0 && a.modifiers == 0, "Invalid disabled action");
         return {0xff, 0xff, 0xff, 0xff};

@@ -27,6 +27,12 @@ ButtonInfo HidDevice::button_info() {
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     return read_button_info(*protocol_);
 }
+void HidDevice::set_button_reports(std::uint8_t feature,bool enabled) {
+    require(LGH_ENABLE_DEVICE_WRITES,"Live diagnostics disabled",Errc::unsupported);
+    require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
+    require(feature && protocol_->feature(0x8110)==feature,"Button reporting feature changed",Errc::unsupported);
+    protocol_->call(feature,enabled ? 1 : 2);
+}
 void HidDevice::observe_buttons(unsigned seconds) {
     require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");
     const auto info=button_info();
@@ -153,6 +159,7 @@ void HidDevice::write_sector(std::uint16_t sector, const Bytes& data) {
 }
 void HidDevice::activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) {
     require(LGH_ENABLE_DEVICE_WRITES, "Live activation disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);
+    require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     require(onboard_ && sector >= 1 && sector <= 16 && (!dpi_index || *dpi_index < 5), "Invalid profile activation");
     protocol_->call(onboard_, 1, std::array<std::uint8_t, 1>{1});
     protocol_->call(onboard_, 3, std::array<std::uint8_t, 2>{0, static_cast<std::uint8_t>(sector)});

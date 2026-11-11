@@ -125,6 +125,7 @@ struct Evidence {
     std::vector<unsigned> verified_buttons;
     std::vector<Action> verified_actions;
     bool physical_layout_verified = false;
+    bool native_keyboard_verified = false; // 原生键码及修饰符报告格式经过实体输入验收。
     void validate_for(const Snapshot&, std::optional<std::uint16_t> damaged_sector = {}) const;
 };
 Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
@@ -159,6 +160,9 @@ public:
     // 区分持久化与激活状态。base 必须是用户编辑前的原始快照，不能传入已修改草稿。
     SaveResult save(const Snapshot& base, const Patch&, const Evidence&, bool allow_mode_switch = false,
                     std::optional<std::uint8_t> dpi_index = {});
+    // 验收专用：只试验一个已核对实体槽位的原生候选动作，不把试验授权当作已验证能力。
+    // 编码、左键、备份、一致性及读回保障与普通保存相同；调用方需显式恢复并记录行为结果。
+    SaveResult trial_binding(const Snapshot&, std::uint16_t sector, unsigned slot, const Action&, const Evidence&);
     // 显式恢复一个原始配置扇区，允许当前目标 CRC 损坏；不会重建目录或写其他存储区。
     SaveResult restore(const Snapshot& base, const Snapshot& backup, const Evidence&,
                        std::uint16_t sector, bool allow_mode_switch = false);

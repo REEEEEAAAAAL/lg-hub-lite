@@ -23,6 +23,8 @@ public:
     HidDevice(HidCollection collection, std::uint8_t index);
     Snapshot read() override;
     ButtonInfo button_info();
+    // 仅供验收暂时开启实体键报告。调用方负责在结束时关闭报告。
+    void set_button_reports(std::uint8_t feature,bool enabled);
     // 限时被动接收；不启动设备 spy。结束后关闭会话，再次操作须 reconnect()。
     void observe_buttons(unsigned seconds);
     std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds);
@@ -33,4 +35,8 @@ public:
 };
 std::filesystem::path backup_directory();
 bool live_writes_enabled();
+std::wstring physical_hid_device(const std::wstring& interface_path);
+// 针对已核对布局的前台实机验收；候选写入需点击确认，退出前恢复本轮原始配置。
+int run_acceptance(const HidCollection&, std::uint8_t index, const Evidence&, const std::filesystem::path& log,
+                   unsigned first_case=1,unsigned last_case=0);
 }

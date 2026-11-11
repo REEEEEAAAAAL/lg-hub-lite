@@ -438,6 +438,11 @@ int main() {
         write("layout-confirmed\nbutton 1\naction key 6 3\n");
         auto e=read_evidence(root/"wired",root/"wireless",root/"acceptance");
         check(e.verified_buttons==std::vector<unsigned>({1}) && e.verified_actions==std::vector<Action>({{ActionKind::key,6,3}}),"Acceptance parse");
+        write("layout-confirmed\nbutton 1\nnative-keyboard-confirmed\n");
+        e=read_evidence(root/"wired",root/"wireless",root/"acceptance");
+        check(e.native_keyboard_verified && e.verified_actions.empty(),"Keyboard format confirmation altered exact actions");
+        write("layout-confirmed\nnative-keyboard-confirmed\nnative-keyboard-confirmed\n");
+        rejects([&] { read_evidence(root/"wired",root/"wireless",root/"acceptance"); });
         write("button 1\n"); rejects([&] { read_evidence(root/"wired",root/"wireless",root/"acceptance"); },Errc::unsupported);
         for(const auto* name:{"wired","wireless","acceptance"}) std::filesystem::remove(root/name);
         std::filesystem::remove(root);
@@ -532,6 +537,36 @@ int main() {
         rejects([&] { p.call(0,1); },Errc::disconnected);
         rejects([&] { p.call(0,1); },Errc::disconnected);
         check(t.sends==1,"Receiver unavailability retried a request");
+    }});
+    tests.push_back({"explicit binding trial preserves normal-save proof gate", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; auto e=evidence(base); ConfigService service(d,b);
+        Patch p; p.sector=1; p.buttons[9]={ActionKind::key,0x73};
+        rejects([&] { service.save(base,p,e); },Errc::unsupported);
+        auto result=service.trial_binding(base,1,9,p.buttons.at(9),e);
+        check(result.state==SaveState::success && b.saved==base,"Trial did not use guarded transaction");
+        check(e.verified_actions==std::vector<Action>({{ActionKind::key,6,3}}),"Trial fabricated verified capability");
+        rejects([&] { service.save(d.state,p,e); },Errc::unsupported);
+        rejects([&] { service.trial_binding(base,1,0,{ActionKind::disabled},e); },Errc::unsupported);
+    }});
+    tests.push_back({"native keyboard format acceptance does not unlock other action families", [] {
+        FakeDevice d; FakeBackup b; auto base=d.state; auto e=evidence(base); ConfigService service(d,b);
+        e.native_keyboard_verified=true;
+        Patch p; p.sector=1; p.buttons[9]={ActionKind::key,4,0xff};
+        check(service.save(base,p,e).state==SaveState::success,"Native key format capability ignored");
+        auto fresh=d.state; p.buttons[9]={ActionKind::media,0xb5};
+        rejects([&] { service.save(fresh,p,e); },Errc::unsupported);
+        p.buttons[9]={ActionKind::key,0xa5}; rejects([&] { service.save(fresh,p,e); });
+    }});
+    tests.push_back({"native special binding roundtrip preserves zero parameters", [] {
+        auto base=sample(); auto& raw=base.sectors.at(1);
+        const std::array<std::uint8_t,4> native{0x90,3,0,0};
+        check(describe_binding(native)=="device action 3","Native special action not recognized");
+        check(describe_binding(Bytes{0x90,3,0xff,0xff})=="existing binding (unsupported for editing)","Unknown special parameters presented as a supported action");
+        std::copy(native.begin(),native.end(),raw.begin()+68); seal(raw);
+        Patch patch; patch.sector=1; patch.buttons[9]={ActionKind::special,3};
+        check(apply_patch(base,patch)==raw,"Unchanged native special action changed its parameters");
+        patch.buttons[9]={ActionKind::special,5}; auto changed=apply_patch(base,patch);
+        check(changed[69]==5 && changed[70]==0 && changed[71]==0,"DPI cycle parameters differ from native binding format");
     }});
     unsigned failed=0;
     for (const auto& [name,test] : tests) {

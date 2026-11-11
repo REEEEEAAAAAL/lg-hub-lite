@@ -188,6 +188,16 @@ int main(int argc, char** argv) {
             return completed==11 ? 0 : 1;
         }
         if (argc == 3 && std::string(argv[1]) == "inspect") { print(lgh::read_snapshot(argv[2])); return 0; }
+        if(argc>=8 && argc<=10 && std::string(argv[1])=="acceptance") {
+            lgh::require(lgh::live_writes_enabled(),"Acceptance requires the hardware-test build",lgh::Errc::unsupported);
+            auto collections=lgh::enumerate_hid(); auto collection=number(argv[2]), index=number(argv[3]);
+            lgh::require(collection<collections.size() && (index==255 || (index>=1 && index<=6)),"Invalid collection/device index");
+            auto evidence=lgh::read_evidence(argv[4],argv[5],argv[6]);
+            const auto first=argc>=9 ? number(argv[8]):1;
+            const auto last=argc==10 ? number(argv[9]):0;
+            lgh::require(argc!=10 || (last>0 && last>=first),"Invalid acceptance range");
+            return lgh::run_acceptance(collections[collection],static_cast<std::uint8_t>(index),evidence,argv[7],first,last);
+        }
         if (argc == 4 && std::string(argv[1]) == "compare") {
             auto wired = lgh::read_snapshot(argv[2]), wireless = lgh::read_snapshot(argv[3]);
             lgh::validate_snapshot(wired); lgh::validate_snapshot(wireless);
@@ -260,6 +270,7 @@ int main(int argc, char** argv) {
                   << "  observe-buttons <collection> <device index> <seconds: 1..60>\n"
                   << "  verify-buttons <collection> <device index> <new-local-log> [earlier-log]\n"
                   << "  compare <wired.lghsnap> <wireless.lghsnap>\n"
+                  << "  acceptance <collection> <index> <wired> <wireless> <acceptance> <new-local-log> [first-case] [last-case]\n"
                   << "  draft <base.lghsnap> <patch.txt> <draft.lghsnap>\n"
                   << "  save <collection> <index> <base> <patch> <wired> <wireless> <acceptance> [--use-onboard] [--dpi-slot=0..4]\n"
                   << "  restore <collection> <index> <base> <backup> <sector> <wired> <wireless> <acceptance> [--use-onboard]\n"

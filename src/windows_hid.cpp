@@ -208,4 +208,25 @@ std::optional<HidCollection> find_short_collection(const HidCollection& selected
     }
     return result;
 }
+std::wstring physical_hid_device(const std::wstring& path) {
+    // Raw Input 的系统鼠标/键盘集合与厂商集合属于不同接口，向上找到同一物理 USB 设备。
+    std::wstring instance=path;
+    require(instance.starts_with(L"\\\\?\\"),"Unexpected HID interface path",Errc::unsupported);
+    instance.erase(0,4);
+    auto suffix=instance.rfind(L"#{"); require(suffix!=std::wstring::npos,"Unexpected HID interface suffix");
+    instance.resize(suffix); std::replace(instance.begin(),instance.end(),L'#',L'\\');
+    DEVINST node=0;
+    require(CM_Locate_DevNodeW(&node,instance.data(),CM_LOCATE_DEVNODE_NORMAL)==CR_SUCCESS,"Cannot locate raw HID device",Errc::io);
+    for(unsigned depth=0;depth<16;++depth) {
+        std::array<wchar_t,MAX_DEVICE_ID_LEN> buffer{};
+        require(CM_Get_Device_IDW(node,buffer.data(),static_cast<ULONG>(buffer.size()),0)==CR_SUCCESS,"Cannot read raw HID parent",Errc::io);
+        std::wstring id(buffer.data());
+        auto slash=id.find(L'\\',4);
+        if(id.starts_with(L"USB\\VID_") && id.substr(0,slash).find(L"&MI_")==std::wstring::npos) return id;
+        DEVINST parent=0;
+        if(CM_Get_Parent(&parent,node,0)!=CR_SUCCESS) break;
+        node=parent;
+    }
+    throw Error(Errc::unsupported,"Raw HID device is not on the selected USB device");
+}
 }

@@ -73,6 +73,9 @@ Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem
         if (verb == "layout-confirmed") {
             require(!evidence.physical_layout_verified, "Duplicate layout confirmation");
             evidence.physical_layout_verified = true;
+        } else if(verb=="native-keyboard-confirmed") {
+            require(!evidence.native_keyboard_verified,"Duplicate native keyboard confirmation");
+            evidence.native_keyboard_verified=true;
         } else if (verb == "button") evidence.verified_buttons.push_back(number(stream, 15));
         else if (verb == "action") evidence.verified_actions.push_back(action(stream));
         else throw Error(Errc::invalid, "Unknown acceptance field: " + verb);

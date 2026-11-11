@@ -2,13 +2,23 @@
 #include <algorithm>
 
 namespace lgh {
+SaveResult ConfigService::trial_binding(const Snapshot& base,std::uint16_t sector,unsigned slot,const Action& candidate,const Evidence& evidence) {
+    evidence.validate_for(base);
+    require(base.mode==1,"Binding acceptance requires existing onboard mode");
+    require(slot!=0 && std::find(evidence.verified_buttons.begin(),evidence.verified_buttons.end(),slot)!=evidence.verified_buttons.end(),
+            "Trial slot has not been physically verified",Errc::unsupported);
+    Patch patch; patch.sector=sector; patch.buttons.emplace(slot,candidate);
+    Snapshot target=base; target.sectors.at(sector)=apply_patch(base,patch);
+    return transact(base,target,evidence,sector,false,{});
+}
 SaveResult ConfigService::save(const Snapshot& base, const Patch& patch, const Evidence& evidence,
                                bool allow_mode_switch, std::optional<std::uint8_t> dpi_index) {
     evidence.validate_for(base);
     for (const auto& [slot, action] : patch.buttons) {
         require(std::find(evidence.verified_buttons.begin(), evidence.verified_buttons.end(), slot) != evidence.verified_buttons.end(),
                 "Physical button slot has not been verified", Errc::unsupported);
-        require(std::find(evidence.verified_actions.begin(), evidence.verified_actions.end(), action) != evidence.verified_actions.end(),
+        require((action.kind==ActionKind::key && evidence.native_keyboard_verified) ||
+                std::find(evidence.verified_actions.begin(), evidence.verified_actions.end(), action) != evidence.verified_actions.end(),
                 "Exact native action has not been verified on device", Errc::unsupported);
     }
     Snapshot target = base;
