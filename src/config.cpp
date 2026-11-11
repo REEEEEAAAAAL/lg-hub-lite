@@ -135,6 +135,14 @@ bool supports_dpi(const Capabilities& c, std::uint16_t value) {
     return value >= *low && value <= *high && (value - *low) % c.dpi_step == 0;
 }
 /** 能力位对应毫秒周期，界面只列出可由现有 Hz 补丁精确表达的档位。 */
+bool runtime_dpi_matches(const Snapshot& s, std::uint16_t requested, std::uint16_t actual) {
+    // G502 X 的能力列表报告 50 DPI 步长。USB 和 LIGHTSPEED 实测超过 12800 后，
+    // 传感器将 50 结尾的请求向上取整到 100；板载扇区仍逐字节保存原请求。
+    return requested == actual ||
+        ((s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless") &&
+         s.caps.dpi_step == 50 && requested > 12800 && requested % 100 == 50 && actual == requested + 50 &&
+         supports_dpi(s.caps, requested) && supports_dpi(s.caps, actual));
+}
 std::vector<unsigned> supported_rates(const Capabilities& caps) {
     std::vector<unsigned> rates;
     for (unsigned ms = 8; ms > 0; --ms)

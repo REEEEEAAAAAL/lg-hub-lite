@@ -122,6 +122,8 @@ struct ProfileSettings {
 ProfileSettings profile_settings(const Snapshot&, std::uint16_t sector);
 /** 按设备报告的步长或离散列表校验 DPI 数值。 */
 bool supports_dpi(const Capabilities&, std::uint16_t value);
+/** 判断传感器读回值是否与请求值或 G502 X 实测的高 DPI 取整值一致。 */
+bool runtime_dpi_matches(const Snapshot&, std::uint16_t requested, std::uint16_t actual);
 /** 返回设备能力中可按板载整数周期精确编码的 Hz 档位，按频率递增排序。 */
 std::vector<unsigned> supported_rates(const Capabilities&);
 struct Patch {
@@ -152,11 +154,15 @@ struct Device {
     virtual ~Device() = default;
     virtual Snapshot read() = 0;
     virtual void write_sector(std::uint16_t sector, const Bytes&) = 0;
+    virtual void write_profile_directory(const Bytes&) = 0;
     virtual void activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) = 0;
     virtual bool conflicts_running() = 0;
     // 不确定写入后必须建立新会话，旧句柄和旧响应不能用于确认持久化结果。
     virtual void reconnect() = 0;
 };
+/** 切换已保存的板载配置或档位并读回核实。指定档位时，菜单所示的配置须仍在生效。 */
+Snapshot switch_onboard_runtime(Device&, const Snapshot&, const Evidence&, std::uint16_t sector,
+                               std::optional<std::uint8_t> slot, bool allow_mode_switch = false);
 struct BackupStore {
     virtual ~BackupStore() = default;
     virtual std::filesystem::path persist(const Snapshot&) = 0;
@@ -176,6 +182,11 @@ class ConfigService {
                         bool allow_mode_switch, std::optional<std::uint8_t>, bool restoring = false);
 public:
     ConfigService(Device& device, BackupStore& backups) : device_(device), backups_(backups) {}
+    /**
+     * 从 source 复制到空闲槽位并启用，或在未提供 source 时禁用目标槽位。
+     * 创建时先读回配置副本，再发布目录；删除生效配置前先验证备用配置已生效。
+     */
+    SaveResult change_profile(const Snapshot&, const Evidence&, std::uint16_t sector, std::optional<std::uint16_t> source);
     // 每个设备串行调用。前置检查失败抛 Error；开始变更设备后的失败通过 SaveResult
     // 区分持久化与激活状态。base 必须是用户编辑前的原始快照，不能传入已修改草稿。
     SaveResult save(const Snapshot& base, const Patch&, const Evidence&, bool allow_mode_switch = false,

@@ -283,6 +283,17 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
     return DefSubclassProc(hwnd, message, w, l);
 }
 
+/** 先由原生 EDIT 处理鼠标定位和选区，再预览所点的档位。 */
+LRESULT CALLBACK dpi_edit_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
+    const auto result = DefSubclassProc(hwnd, message, w, l);
+    if (message == WM_LBUTTONDOWN) {
+        auto& app = *reinterpret_cast<Window*>(context);
+        const auto index = static_cast<unsigned>(GetDlgCtrlID(hwnd) - dpi_value_first);
+        if (app.can_edit_dpi() && app.dpi_valid[index]) app.select_dpi(index, app.draft->dpi.values[index], false);
+    }
+    return result;
+}
+
 /**
  * 原生静态控件分别承载 DPI 标尺、实物图和数值外框。数值输入仍由独立 EDIT 处理。
  * DPI 拖动期间捕获鼠标并对横坐标限界，离开标尺也可继续调整。捕获丢失时清除拖动状态。
@@ -336,12 +347,12 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
                     }
                 }
                 if (hit) {
-                    SetFocus(app.control(dpi_value_first + static_cast<int>(hit->slot)));
                     app.dragging = static_cast<int>(hit->slot);
                     app.drag_offset = static_cast<int>(point.x) - hit->x;
                     app.drag_origin = static_cast<int>(point.x);
                     SetCapture(hwnd);
-                    app.select_dpi(hit->slot, app.draft->dpi.values[hit->slot], false);
+                    app.select_dpi(hit->slot, app.draft->dpi.values[hit->slot]);
+                    SetFocus(app.control(dpi_value_first + static_cast<int>(hit->slot)));
                 }
             }
             return 0;
@@ -352,7 +363,7 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
                 if (const auto track = axis(app, hwnd)) {
                     const auto slot = static_cast<unsigned>(app.dragging);
                     const auto value = snap_dpi(app.base->snapshot.caps, track->to_dpi(x - app.drag_offset));
-                    if (value != app.draft->dpi.values[slot]) app.select_dpi(slot, value, true);
+                    if (value != app.draft->dpi.values[slot]) app.select_dpi(slot, value);
                 }
                 app.drag_origin = x;
             }
@@ -430,10 +441,10 @@ void Window::create_view() {
         dpi_labels[i] = label(L"");
         dpi_fields[i] = make(L"STATIC", L"", SS_NOTIFY | WS_CLIPSIBLINGS);
         SetWindowSubclass(dpi_fields[i], canvas_proc, 3 + i, reinterpret_cast<DWORD_PTR>(this));
-        SetWindowPos(dpi_fields[i], HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        auto edit = make(L"EDIT", L"", WS_TABSTOP | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL,
+        auto edit = make(L"EDIT", L"", WS_TABSTOP | WS_CLIPSIBLINGS | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL,
                          dpi_value_first + static_cast<int>(i));
         SendMessageW(edit, EM_SETLIMITTEXT, 5, 0);
+        SetWindowSubclass(edit, dpi_edit_proc, 1, reinterpret_cast<DWORD_PTR>(this));
         button(dpi_enable_first + static_cast<int>(i), L"");
     }
     dropdown(default_id);
@@ -441,7 +452,6 @@ void Window::create_view() {
 
     mouse_body = make(L"STATIC", L"", SS_NOTIFY | WS_CLIPSIBLINGS);
     SetWindowSubclass(mouse_body, canvas_proc, 2, reinterpret_cast<DWORD_PTR>(this));
-    SetWindowPos(mouse_body, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     button(top_view_id, L"俯视图");
     button(side_view_id, L"左侧视图");
     for (unsigned i = 0; i < diagram_labels.size(); ++i)
@@ -461,6 +471,10 @@ void Window::create_view() {
     button(discard_id, L"放弃草稿");
     button(restore_id, L"恢复备份");
     button(save_id, L"保存到鼠标");
+    // 所有可交互控件创建后，再将画布移到底层。背景不能拦截 EDIT 或实物图标注的鼠标命中。
+    for (const auto field : dpi_fields)
+        SetWindowPos(field, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(mouse_body, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     set_fonts();
     layout_view();
     render();
@@ -502,7 +516,7 @@ void Window::layout_view() {
     const int height = MulDiv(rect.bottom, 96, static_cast<int>(dpi));
     auto position = [&](HWND child, int x, int y, int w, int h, bool footer = false, bool grow = false) {
         const auto top = footer ? y : content_y(y, height);
-        const auto size = footer || (height >= 538 && !grow) ? h : std::max(content_y(h, height), 19);
+        const auto size = footer || (height >= min_client_height && !grow) ? h : std::max(content_y(h, height), 19);
         MoveWindow(child, scale(x), scale(top), scale(std::max(w, 1)), scale(size), TRUE);
     };
     auto move = [&](int id, int x, int y, int w, int h = 32) { position(control(id), x, y, w, h); };
@@ -531,22 +545,23 @@ void Window::layout_view() {
     SelectObject(dc, old_font);
     ReleaseDC(hwnd, dc);
     const auto edit_height = static_cast<int>(metric.tmHeight) + scale(2);
+    constexpr int fields_y = 369;
     for (int i = 0; i < 5; ++i) {
         const int x = inner + i * field_width;
-        position(dpi_labels[static_cast<std::size_t>(i)], x, 328, field_width - 12, 20);
-        const int box_width = field_width - 81;
-        position(dpi_fields[static_cast<std::size_t>(i)], x, 352, box_width, 34);
+        position(dpi_labels[static_cast<std::size_t>(i)], x, 345, field_width - 12, 20);
+        const int box_width = field_width - 70;
+        position(dpi_fields[static_cast<std::size_t>(i)], x, fields_y, box_width, 34);
         RECT box{};
         GetClientRect(dpi_fields[static_cast<std::size_t>(i)], &box);
         // 单行 Win32 EDIT 自身贴顶。外框单独绘制，保留原生光标及选区并居中文本行。
-        MoveWindow(control(dpi_value_first + i), scale(x + 4), scale(content_y(352, height)) +
+        MoveWindow(control(dpi_value_first + i), scale(x + 4), scale(content_y(fields_y, height)) +
                    std::max(0, (static_cast<int>(box.bottom) - edit_height) / 2),
                    scale(std::max(1, box_width - 8)), edit_height, TRUE);
-        move(dpi_enable_first + i, x + field_width - 73, 352, 58, 34);
+        move(dpi_enable_first + i, x + field_width - 65, fields_y, 54, 34);
     }
     const int combo_width = (content_width - 12) / 2;
-    move(default_id, inner, 397, combo_width, 195);
-    move(shift_id, inner + combo_width + 12, 397, content_width - combo_width - 12, 195);
+    move(default_id, inner, 414, combo_width, 195);
+    move(shift_id, inner + combo_width + 12, 414, content_width - combo_width - 12, 195);
 
     const int diagram_width = std::clamp(content_width / 2 - 12, 270, 418);
     position(mouse_body, inner, 240, diagram_width, 153, false, true);
@@ -671,10 +686,14 @@ void Window::render() {
     if (device_names.empty()) device_names.emplace_back(L"无可用设备");
     combo(control(device_id), device_names, selected ? static_cast<int>(*selected) : devices.empty() ? 0 : -1);
     for (auto p : profiles) profile_names.push_back(L"编辑配置 " + std::to_wstring(p));
+    if (draft && issue.empty()) {
+        if (unused_profile()) profile_names.emplace_back(L"新增配置…");
+        if (profiles.size() > 1) profile_names.emplace_back(L"删除配置…");
+    }
     const auto selected_profile = std::find(profiles.begin(), profiles.end(), sector);
     combo(control(profile_id), profile_names, selected_profile == profiles.end() ? -1 : static_cast<int>(selected_profile - profiles.begin()));
     enable(device_id, !busy && !devices.empty());
-    enable(profile_id, !busy && profiles.size() > 1 && matches_latest());
+    enable(profile_id, !busy && profile_names.size() > 1 && matches_latest());
     enable(evidence_id, !busy && backend.writes_enabled());
     put(control(evidence_id), evidence && issue.empty() ? L"更换验收文件夹" : L"选取验收文件夹");
     put(control(activate_id), draft && draft->activate_profile ? L"取消配置切换" : L"设为生效配置");
@@ -683,7 +702,7 @@ void Window::render() {
     put(page_title, show_dpi ? L"DPI 速度" : show_mapping ? L"普通层按键映射" : L"回报率");
     if (show_dpi) {
         std::wstring hint = live_preview && !unverified_preview ? L"下划线标出正在试用的档位。保存后应用选中的档位。" :
-                            L"下划线标出生效档位。点选档位后拖动，即可试用新的 DPI。";
+                            L"点击刻度圆点或数值框试用档位。拖动圆点或输入数值可调整 DPI。";
         if (draft && base->snapshot.caps.dpi_values.empty()) hint = L"设备没有报告可用的 DPI 能力。";
         else if (!draft) hint = L"读取有效的板载配置后显示 DPI 档位。";
         else if (preview_blocked) hint = L"实时试用暂不可用。重新读取后可再试。";
@@ -719,9 +738,9 @@ void Window::render() {
         enable(toggle_id, can_dpi);
         if (!enabled) continue;
         const auto item = static_cast<int>(dpi_slots.size());
-        const auto text = L"第 " + index + L" 档";
-        defaults.push_back(L"默认 · " + text);
-        shifts.push_back(L"Shift · " + text);
+        const auto text = L"第" + index + L"档";
+        defaults.push_back(L"默认档位 • " + text);
+        shifts.push_back(L"Shift键效果 • " + text);
         dpi_slots.push_back(static_cast<std::uint8_t>(i));
         if (draft->dpi.default_index == i) selected_default = item;
         if (draft->dpi.shift_index == i) selected_shift = item;
@@ -817,7 +836,7 @@ void Window::render() {
     }
     const bool can_finish = (!busy || preview_job) && !after_preview;
     enable(reload_id, can_finish);
-    enable(discard_id, can_finish && dirty());
+    enable(discard_id, can_finish && (dirty() || live_preview || unverified_preview));
     enable(restore_id, !busy && sector && (draft || damaged) && issue.empty());
     enable(save_id, can_finish && draft && base && backend.writes_enabled() && issue.empty() && dirty() && validation_issue().empty());
     render_status();
@@ -858,11 +877,14 @@ void Window::input(int id, int notification) {
         render();
         return;
     }
-    if (notification == CBN_SELCHANGE && id == profile_id) {
+    if (id == profile_id && notification == CBN_SELENDOK) {
         const auto index = selection(control(id));
-        if (index >= 0 && sector != profiles.at(static_cast<std::size_t>(index)) &&
-            abandon(L"切换编辑配置需要放弃当前草稿。")) {
-            auto change = [this, target = profiles.at(static_cast<std::size_t>(index))] {
+        if (index < 0) return;
+        const auto pos = static_cast<std::size_t>(index);
+        if (pos >= profiles.size()) {
+            change_profile(pos == profiles.size() && unused_profile().has_value());
+        } else if (sector != profiles[pos] && abandon(L"切换编辑配置需要放弃当前草稿。")) {
+            auto change = [this, target = profiles[pos]] {
                 set_profile(target);
                 if (fresh) status_text(L"已选择板载配置。");
                 render();
@@ -875,10 +897,8 @@ void Window::input(int id, int notification) {
     if (!draft) return;
     if ((notification == EN_SETFOCUS || notification == EN_KILLFOCUS) && id >= dpi_value_first && id < dpi_value_first + 5) {
         const auto field = static_cast<unsigned>(id - dpi_value_first);
-        if (notification == EN_SETFOCUS) {
-            marker = field;
-            InvalidateRect(dpi_track, nullptr, FALSE);
-        }
+        if (notification == EN_SETFOCUS && dpi_valid[field])
+            select_dpi(field, draft->dpi.values[field], false);
         InvalidateRect(dpi_fields[field], nullptr, FALSE);
         return;
     }
@@ -890,7 +910,7 @@ void Window::input(int id, int notification) {
         dpi_text[index] = buffer;
         const auto value = parse_dpi(dpi_text[index]);
         dpi_valid[index] = value && supports_dpi(base->snapshot.caps, value);
-        if (dpi_valid[index] && draft->dpi.values[index] != value) {
+        if (dpi_valid[index]) {
             select_dpi(static_cast<unsigned>(index), value, false);
             return;
         }
@@ -912,8 +932,10 @@ void Window::input(int id, int notification) {
         }
     } else if (notification == BN_CLICKED) {
         if (id == activate_id) draft->activate_profile = !draft->activate_profile;
-        else if (id >= diagram_first && id < diagram_first + static_cast<int>(physical.size())) slot = static_cast<unsigned>(id - diagram_first);
-        else if (id == top_view_id || id == side_view_id) {
+        else if (id >= diagram_first && id < diagram_first + static_cast<int>(physical.size())) {
+            select_mapping(static_cast<unsigned>(id - diagram_first));
+            return;
+        } else if (id == top_view_id || id == side_view_id) {
             mouse_view = id == top_view_id ? MouseView::top : MouseView::side;
             if (view_for_slot(slot) != mouse_view) slot = callouts(mouse_view).front().slot;
         }
@@ -940,6 +962,11 @@ void Window::input(int id, int notification) {
     } else return;
     if (tone == Tone::warning && matches_latest() && !preview_blocked) { status.clear(); tone = Tone::normal; }
     render();
+}
+
+/** 标尺与档位控件共用颜色，高对比度主题沿用系统文本色。 */
+COLORREF Window::dpi_tint(unsigned index) const {
+    return color.accent == color.text ? color.text : dpi_colors.at(index);
 }
 
 /** 统一绘制选中、禁用和焦点状态，同时保留原生按钮与列表的交互。 */
@@ -977,7 +1004,9 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette) const
         FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, primary ? palette.bg : disabled ? palette.secondary : selected_item ? palette.accent : palette.text);
+    const bool dpi_toggle = id >= dpi_enable_first && id < dpi_enable_first + 5 && label == L"禁用";
+    SetTextColor(dc, primary ? palette.bg : dpi_toggle ? dpi_tint(static_cast<unsigned>(id - dpi_enable_first)) :
+                 disabled ? palette.secondary : selected_item ? palette.accent : palette.text);
     const auto old_font = SelectObject(dc, normal_font ? normal_font : GetStockObject(DEFAULT_GUI_FONT));
     const bool left_align = item.CtlType == ODT_COMBOBOX;
     InflateRect(&rect, -scale(left_align ? 8 : 3), -scale(2));
@@ -1066,18 +1095,20 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
     }
     const auto markers = dpi_markers(*this, canvas, *track);
     const auto applied = applied_dpi_slot();
+    const auto underline = (queued_preview && queued_preview->slot) || (preview_job && preview_job->slot) ?
+        std::optional(marker) : applied;
     for (const auto& point : markers) {
         const auto center = (point.label.left + point.label.right) / 2;
         line(dc, center, point.label.bottom, point.x, y, color.border);
     }
     for (const auto& point : markers) {
         auto label = point.label;
-        const auto tint = color.accent == color.text ? color.text : dpi_colors[point.slot];
+        const auto tint = dpi_tint(point.slot);
         const auto text = std::to_wstring(point.slot + 1) + L" · " + std::to_wstring(draft->dpi.values[point.slot]);
         fill(dc, label, color.plot);
         SetTextColor(dc, tint);
         DrawTextW(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-        if (applied == point.slot) {
+        if (underline == point.slot) {
             SIZE size{};
             GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
             const auto left = (label.left + label.right - size.cx) / 2;
@@ -1087,7 +1118,7 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
     for (bool selected_marker : {false, true}) {
         for (const auto& point : markers) {
             if ((marker == point.slot) != selected_marker) continue;
-            const auto tint = color.accent == color.text ? color.text : dpi_colors[point.slot];
+            const auto tint = dpi_tint(point.slot);
             SetDCPenColor(dc, selected_marker ? color.text : tint);
             SetDCBrushColor(dc, selected_marker || applied == point.slot ? tint : color.plot);
             const auto radius = scale(selected_marker ? 7 : 5);
@@ -1158,10 +1189,17 @@ void Window::hit_mouse(HWND canvas, POINT point) {
         const auto distance = dx * dx + dy * dy;
         if (distance < best) { best = distance; nearest = item.slot; }
     }
-    if (nearest) {
-        slot = *nearest;
-        SetFocus(control(diagram_first + static_cast<int>(slot)));
-        render();
+    if (nearest) select_mapping(*nearest);
+}
+
+/** 标签和图片热点共用绑定选择入口。受保护或只读按键仍显示绑定详情。 */
+void Window::select_mapping(unsigned index) {
+    slot = index;
+    render();
+    const auto action = control(action_id);
+    if (IsWindowEnabled(action)) {
+        SetFocus(action);
+        SendMessageW(action, CB_SHOWDROPDOWN, TRUE, 0);
     }
 }
 

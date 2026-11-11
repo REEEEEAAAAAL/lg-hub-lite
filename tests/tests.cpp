@@ -79,6 +79,7 @@ struct FakeDevice : Device {
         ++writes; events.push_back("write");
         if(on_write) on_write(*this,sector,data); else state.sectors.at(sector)=data;
     }
+    void write_profile_directory(const Bytes& data) override { write_sector(0, data); }
     void activate(std::uint16_t sector,std::optional<std::uint8_t> index) override {
         ++activations; events.push_back("activate");
         if(on_activate) on_activate(*this);
@@ -568,6 +569,85 @@ int main() {
         check(apply_patch(base,patch)==raw,"Unchanged native special action changed its parameters");
         patch.buttons[9]={ActionKind::special,5}; auto changed=apply_patch(base,patch);
         check(changed[69]==5 && changed[70]==0 && changed[71]==0,"DPI cycle parameters differ from native binding format");
+    }});
+    tests.push_back({"high DPI save and switch verify G502 X sensor rounding", [] {
+        FakeDevice device; FakeBackup backups; ConfigService service(device, backups);
+        const auto base = device.state;
+        const auto proof = evidence(base);
+        Patch patch;
+        patch.sector = 1;
+        patch.dpi = profile_settings(base, 1).dpi;
+        patch.dpi->values[1] = 15250;
+        device.on_read = [](FakeDevice& d) {
+            if (d.state.current_dpi == 15250) d.state.current_dpi = 15300;
+        };
+        const auto result = service.save(base, patch, proof, false, 1);
+        check(result.state == SaveState::success && result.verified_snapshot &&
+              result.verified_snapshot->current_dpi == 15300 && profile_settings(device.state, 1).dpi.values[1] == 15250,
+              "Runtime rounding must verify without changing the stored request");
+        const auto activations = device.activations;
+        const auto selected = switch_onboard_runtime(device, device.state, proof, 1, 1);
+        check(selected.current_dpi == 15300 && device.activations == activations,
+              "An already active rounded DPI should not be reactivated");
+        check(!runtime_dpi_matches(base, 12750, 12800) && !runtime_dpi_matches(base, 15250, 15200) &&
+              !runtime_dpi_matches(base, 15250, 15400), "Unexpected readbacks should fail verification");
+    }});
+    tests.push_back({"tray switches saved DPI and profile without writing storage", [] {
+        FakeDevice device;
+        const auto base = device.state;
+        const auto proof = evidence(base);
+        auto active = switch_onboard_runtime(device, base, proof, 1, 3);
+        check(active.dpi_index == 3 && active.current_dpi == 3200 && active.sectors == base.sectors,
+              "DPI selection did not use the saved slot");
+        active = switch_onboard_runtime(device, base, proof, 2, {});
+        check(active.active_sector == 2 && active.dpi_index == 0 && device.writes == 0,
+              "Profile selection should apply its default without writing storage");
+        rejects([&] { switch_onboard_runtime(device, base, proof, 1, 1); }, Errc::conflict);
+        device.state.mode = 2;
+        const auto host = device.state;
+        rejects([&] { switch_onboard_runtime(device, host, proof, 1, {}); });
+        check(switch_onboard_runtime(device, host, proof, 1, {}, true).mode == 1, "Confirmed mode switch did not apply");
+    }});
+    tests.push_back({"profile creation publishes a verified clone and deletion switches away from the active slot", [] {
+        FakeDevice device; FakeBackup backups; ConfigService service(device, backups);
+        const auto base = device.state;
+        const auto proof = evidence(base);
+        std::vector<std::uint16_t> writes;
+        device.on_write = [&](FakeDevice& d, std::uint16_t sector, const Bytes& bytes) {
+            writes.push_back(sector);
+            d.state.sectors.at(sector) = bytes;
+        };
+        const auto added = service.change_profile(base, proof, 3, 1);
+        check(added.state == SaveState::success && added.verified_snapshot == device.state &&
+              writes == std::vector<std::uint16_t>{3, 0} && backups.saved == base &&
+              enabled_profiles(device.state) == std::vector<std::uint16_t>{1, 2, 3} &&
+              device.state.sectors.at(3) == base.sectors.at(1) && device.activations == 0,
+              "New profile did not publish a read-back clone");
+        const auto before_delete = device.state;
+        const auto deleted = service.change_profile(before_delete, proof, 1, {});
+        check(deleted.state == SaveState::success && device.state.active_sector == 2 &&
+              enabled_profiles(device.state) == std::vector<std::uint16_t>{2, 3} &&
+              device.state.sectors.at(1) == base.sectors.at(1) && writes == std::vector<std::uint16_t>{3, 0, 0},
+              "Deleting the active profile failed to preserve data or switch to the fallback");
+        auto last = device.state;
+        last.sectors.at(0)[10] = 0;
+        seal(last.sectors.at(0));
+        device.state = last;
+        rejects([&] { service.change_profile(last, proof, 2, {}); });
+        rejects([&] { service.change_profile(last, proof, 2, 2); });
+    }});
+    tests.push_back({"a profile copy failure leaves the directory untouched", [] {
+        FakeDevice device; FakeBackup backups; ConfigService service(device, backups);
+        const auto base = device.state;
+        device.on_write = [](FakeDevice& d, std::uint16_t sector, const Bytes& bytes) {
+            check(sector == 3, "Failed profile was published to the directory");
+            d.state.sectors.at(sector) = bytes;
+            throw Error(Errc::timeout, "Write response lost");
+        };
+        const auto result = service.change_profile(base, evidence(base), 3, 1);
+        check(result.state == SaveState::failed && device.writes == 1 && device.reconnects == 1 &&
+              device.state.sectors.at(0) == base.sectors.at(0) && backups.saved == base,
+              "Failed clone should leave the directory untouched and retain a backup");
     }});
     tests.push_back({"editor draft encodes only changed fields and preserves opaque bindings", [] {
         const auto snapshot = sample();

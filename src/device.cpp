@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <functional>
+#include <thread>
 
 namespace lgh {
 namespace {
@@ -91,11 +92,11 @@ std::optional<BatteryStatus> HidDevice::read_battery() {
 }
 
 /**
- * G502 X 的 0x2201 可在板载模式直接改变传感器灵敏度。每次都确认运行档位未被实体按键或
- * 其他工具切换，仅在当前读数仍属于本次预览时继续调整或恢复。
+ * 0x2201 可直接改变传感器灵敏度。发送后短暂等待读回收敛，设备应用不同数值时返回实测值，
+ * 以便界面用它跟踪后续预览和恢复。恢复须精确回到预览前的值。
  */
-void HidDevice::set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
-                                std::optional<std::uint16_t> alternate) {
+std::optional<std::uint16_t> HidDevice::set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
+                                                       bool restoring) {
     require(live_writes_enabled(), "This build disables device writes", Errc::unsupported);
     require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);
     require(supports_dpi(base.caps, value), "Invalid runtime DPI value");
@@ -106,15 +107,41 @@ void HidDevice::set_runtime_dpi(const Snapshot& base, std::uint16_t expected, st
     const auto dpi = p.feature(0x2201);
     require(onboard && dpi, "Runtime DPI feature unavailable", Errc::unsupported);
     auto current = [&] { return be16(p.call(dpi, 2, std::array<std::uint8_t, 1>{0}), 1); };
-    require(p.call(onboard, 2).at(0) == base.mode && p.call(onboard, 4).at(1) == base.active_sector &&
-            p.call(onboard, 11).at(0) == base.dpi_index, "Device changed during DPI preview", Errc::conflict);
+    auto same_selection = [&] {
+        return p.call(onboard, 2).at(0) == base.mode && p.call(onboard, 4).at(1) == base.active_sector &&
+               p.call(onboard, 11).at(0) == base.dpi_index;
+    };
+    if (!same_selection()) {
+        if (restoring) return {};
+        throw Error(Errc::conflict, "Device changed during DPI preview");
+    }
     const auto before = current();
-    if (before == value && value == base.current_dpi) return;
-    require(before == expected || before == alternate, "Device changed during DPI preview", Errc::conflict);
-    if (before == value) return;
+    if (restoring && before == value) return value;
+    if (before != expected) {
+        require(restoring, "Device changed during DPI preview", Errc::conflict);
+        const auto fresh = read();
+        if (!same_save_baseline(base, fresh)) return {};
+        if (fresh.current_dpi == value) return value;
+    }
+    auto matches = [&](std::uint16_t actual) {
+        return restoring ? actual == value : runtime_dpi_matches(base, value, actual);
+    };
+    if (matches(before)) return before;
     require(!conflicts_running(), "Close G HUB / Onboard Memory Manager before DPI preview", Errc::conflict);
     p.call(dpi, 3, std::array<std::uint8_t, 3>{0, static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)});
-    require(current() == value, "Runtime DPI preview verification failed", Errc::protocol);
+    auto actual = current();
+    for (int retry = 0; !matches(actual) && retry < 3; ++retry) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        actual = current();
+    }
+    if (!matches(actual)) {
+        if (!same_selection()) {
+            if (restoring) return {};
+            throw Error(Errc::conflict, "Device changed during DPI preview");
+        }
+        require(!restoring && actual > 0 && actual < 0xe000, "Runtime DPI readback failed", Errc::protocol);
+    }
+    return actual;
 }
 
 /**
@@ -182,7 +209,13 @@ Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
 void HidDevice::write_sector(std::uint16_t sector, const Bytes& data) {
     require(LGH_ENABLE_DEVICE_WRITES, "Live writes disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
+    require(sector > 0, "Profile data sector must be nonzero");
     write_memory_sector(*protocol_, onboard_, sector, data);
+}
+void HidDevice::write_profile_directory(const Bytes& data) {
+    require(live_writes_enabled(), "Live directory writes disabled", Errc::unsupported);
+    require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);
+    write_memory_sector(*protocol_, onboard_, 0, data);
 }
 void HidDevice::activate(std::uint16_t sector, std::optional<std::uint8_t> dpi_index) {
     require(LGH_ENABLE_DEVICE_WRITES, "Live activation disabled: complete phase 1 acceptance before enabling this build", Errc::unsupported);

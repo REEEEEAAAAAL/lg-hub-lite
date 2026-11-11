@@ -32,11 +32,11 @@ public:
     /** 读取设备上报的电量百分比与充电状态。没有可用百分比时返回空值。 */
     std::optional<BatteryStatus> read_battery();
     /**
-     * 核对设备身份、运行配置和当前 DPI 后，仅调整传感器 DPI 并读回确认。
-     * 恢复预览时可传入上次未能确认的 DPI，允许安全撤销可能已经执行的命令。
+     * 仅调整传感器 DPI，返回实际读回值。恢复时若原板载运行选择已被外部切换，返回空值。
+     * 恢复前发现当前值与上次读回不一致时，须核对整份板载存储才可撤销。
      */
-    void set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
-                         std::optional<std::uint16_t> alternate);
+    std::optional<std::uint16_t> set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
+                                                 bool restoring);
     ButtonInfo button_info();
     // 仅供验收暂时开启实体键报告。调用方负责在结束时关闭报告。
     void set_button_reports(std::uint8_t feature,bool enabled);
@@ -44,6 +44,7 @@ public:
     void observe_buttons(unsigned seconds);
     std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds);
     void write_sector(std::uint16_t, const Bytes&) override;
+    void write_profile_directory(const Bytes&) override;
     void activate(std::uint16_t, std::optional<std::uint8_t>) override;
     bool conflicts_running() override;
     void reconnect() override;

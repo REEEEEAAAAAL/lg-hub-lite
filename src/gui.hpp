@@ -29,7 +29,9 @@ struct DpiPreview {
     std::uint16_t value;
     std::optional<std::uint8_t> slot; // 空档位表示恢复预览前的运行 DPI。
 };
-using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, Failure>;
+struct DpiReadback { std::optional<std::uint16_t> value; };
+struct RuntimeSelection { Snapshot snapshot; };
+using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, DpiReadback, RuntimeSelection, Failure>;
 
 /**
  * UI 线程拥有窗口、当前快照和草稿。单个工作线程只处理操作请求，结束后通过消息交还结果。
@@ -85,9 +87,11 @@ struct Window {
     int dragging = -1;
     int drag_offset = 0, drag_origin = 0;
     std::optional<DpiPreview> queued_preview, preview_job, live_preview;
-    std::optional<std::uint16_t> unverified_preview;
+    bool unverified_preview = false;
+    std::optional<std::uint16_t> profile_change_target;
+    std::optional<POINT> pending_tray_menu;
     std::function<void()> after_preview;
-    bool preview_blocked = false, preview_restore_failed = false;
+    bool preview_blocked = false;
     bool rendering = false;
 
     explicit Window(HINSTANCE module, EditorBackend& source) : instance(module), backend(source) {}
@@ -111,12 +115,16 @@ struct Window {
     void input(int id, int notification);
     bool can_edit_dpi() const;
     std::optional<unsigned> applied_dpi_slot() const;
-    void select_dpi(unsigned index, std::uint16_t value, bool preview);
+    /** 选中并试用档位。原生 EDIT 的输入保留原样，避免重置光标和选区。 */
+    void select_dpi(unsigned index, std::uint16_t value, bool update_text = true);
+    void select_mapping(unsigned index);
+    COLORREF dpi_tint(unsigned index) const;
     void run_preview(DpiPreview);
     /** 先结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后该操作。 */
     bool stop_preview(std::function<void()> next);
     int scale(int logical) const { return MulDiv(logical, static_cast<int>(dpi), 96); }
-    int content_y(int logical, int height) const { return MulDiv(logical, std::min(height, 674) - 106, 432); }
+    static constexpr int min_client_height = 555;
+    int content_y(int logical, int height) const { return MulDiv(logical, std::min(height, 691) - 106, min_client_height - 106); }
     HWND control(int id) const { return controls.at(static_cast<std::size_t>(id)); }
 
     void start(std::function<Outcome()> job, bool write = false);
@@ -128,6 +136,8 @@ struct Window {
     void discard();
     void adopt(std::optional<std::size_t> index, std::uint16_t preferred_sector = 0);
     void set_profile(std::uint16_t target);
+    std::optional<std::uint16_t> unused_profile() const;
+    void change_profile(bool add);
     void close_window();
     void request_close();
     bool abandon(std::wstring_view reason, bool offer_save = false);
@@ -142,7 +152,8 @@ struct Window {
     void remove_tray();
     void minimize();
     void open();
-    void tray_menu(POINT point);
+    void tray_menu(POINT point, bool refresh_if_stale = true);
+    void switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot);
     int ask(std::wstring_view title, std::wstring_view description,
             const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id);
 };

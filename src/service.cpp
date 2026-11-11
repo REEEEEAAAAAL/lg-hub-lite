@@ -2,6 +2,133 @@
 #include <algorithm>
 
 namespace lgh {
+namespace {
+/** 核对板载激活后的档位、传感器和回报率。未指定档位时读取设备实际选中的档位。 */
+void verify_runtime(const Snapshot& running, std::uint16_t sector, std::optional<std::uint8_t> slot) {
+    require(running.mode == 1 && running.active_sector == sector && (!slot || running.dpi_index == *slot),
+            "Active profile/DPI verification failed", Errc::protocol);
+    const auto& data = running.sectors.at(sector);
+    if (running.caps.rate_mask) require(running.rate_ms == data[0], "Runtime report rate verification failed", Errc::protocol);
+    if (!running.caps.dpi_values.empty()) {
+        require(running.dpi_index < 5, "Runtime DPI slot is invalid", Errc::protocol);
+        const auto offset = static_cast<std::size_t>(3 + 2 * running.dpi_index);
+        const auto expected = static_cast<std::uint16_t>(data[offset] | (data[offset + 1] << 8));
+        require(expected && runtime_dpi_matches(running, expected, running.current_dpi),
+                "Runtime DPI verification failed", Errc::protocol);
+    }
+}
+
+/** 先持久化可读回的完整备份，再检查备份期间设备或冲突工具是否发生变化。 */
+std::filesystem::path backup_for_write(Device& device, BackupStore& backups, const Snapshot& fresh) {
+    auto backup = backups.persist(fresh);
+    require(!device.conflicts_running(), "Conflicting application started; device not written", Errc::conflict);
+    require(same_save_baseline(fresh, device.read()), "Device changed during backup; device not written", Errc::conflict);
+    return backup;
+}
+}
+
+Snapshot switch_onboard_runtime(Device& device, const Snapshot& base, const Evidence& evidence,
+                                std::uint16_t sector, std::optional<std::uint8_t> slot, bool allow_mode_switch) {
+    require(!device.conflicts_running(), "Close G HUB / Onboard Memory Manager before switching", Errc::conflict);
+    const auto fresh = device.read();
+    require(same_storage(base, fresh) && fresh.mode == base.mode && (!slot || fresh.active_sector == sector),
+            "Device changed; reload before switching", Errc::conflict);
+    require(fresh.mode == 1 || (allow_mode_switch && !slot), "Switching to onboard mode requires confirmation");
+    evidence.validate_for(fresh);
+    const auto settings = profile_settings(fresh, sector);
+    // 显式选择配置时回到该配置的默认档位，选择 DPI 时继续使用同一板载配置。
+    const auto index = slot.value_or(settings.dpi.default_index);
+    require(index < settings.dpi.values.size() && settings.dpi.values[index], "Active DPI slot is disabled");
+    require(!device.conflicts_running(), "Conflicting application started before switching", Errc::conflict);
+    if (fresh.mode == 1 && fresh.active_sector == sector && fresh.dpi_index == index &&
+        runtime_dpi_matches(fresh, settings.dpi.values[index], fresh.current_dpi)) {
+        verify_runtime(fresh, sector, index);
+        return fresh;
+    }
+    device.activate(sector, index);
+    auto running = device.read();
+    require(same_storage(fresh, running), "Device changed during activation", Errc::conflict);
+    verify_runtime(running, sector, index);
+    return running;
+}
+
+SaveResult ConfigService::change_profile(const Snapshot& base, const Evidence& evidence, std::uint16_t sector,
+                                         std::optional<std::uint16_t> source) {
+    evidence.validate_for(base);
+    require(sector > 0 && sector <= layout(base).profiles, "Invalid profile sector");
+    const auto enabled = enabled_profiles(base);
+    const bool already_enabled = std::find(enabled.begin(), enabled.end(), sector) != enabled.end();
+    require(source ? !already_enabled : already_enabled && enabled.size() > 1,
+            "Cannot replace an enabled profile or disable the last profile");
+
+    Snapshot prepared = base;
+    if (source) {
+        // 复制完整配置（包括备用层等未编辑字段），沿用保存时的普通左键保护。
+        Patch check;
+        check.sector = *source;
+        check.dpi = profile_settings(base, *source).dpi;
+        prepared.sectors.at(sector) = apply_patch(base, check);
+    }
+    Snapshot target = prepared;
+    auto& directory = target.sectors.at(0);
+    directory.at(4u * (sector - 1u) + 2u) = source ? 1 : 0;
+    seal(directory);
+    validate_snapshot(target);
+
+    std::uint16_t fallback = 0;
+    std::optional<std::uint8_t> fallback_slot;
+    if (!source && base.mode == 1 && base.active_sector == sector) {
+        fallback = enabled.front() == sector ? enabled.at(1) : enabled.front();
+        const auto settings = profile_settings(base, fallback);
+        require(settings.dpi.default_index < settings.dpi.values.size() && settings.dpi.values[settings.dpi.default_index],
+                "Fallback profile has no enabled default DPI slot");
+        fallback_slot = settings.dpi.default_index;
+    }
+    require(!device_.conflicts_running(), "Close G HUB / Onboard Memory Manager before saving", Errc::conflict);
+    const auto fresh = device_.read();
+    require(same_save_baseline(base, fresh), "Device changed; reload before saving", Errc::conflict);
+    const auto backup = backup_for_write(device_, backups_, fresh);
+    auto expected = fresh;
+    if (fallback_slot) {
+        expected.active_sector = static_cast<std::uint8_t>(fallback);
+        expected.dpi_index = *fallback_slot;
+    }
+    auto verify_target = [&](const Snapshot& actual) {
+        require(same_storage(target, actual) && actual.mode == expected.mode &&
+                actual.active_sector == expected.active_sector && actual.dpi_index == expected.dpi_index,
+                "Profile directory or runtime selection differs from target", Errc::protocol);
+        if (fallback_slot) verify_runtime(actual, fallback, fallback_slot);
+    };
+    try {
+        if (source && !same_storage(base, prepared)) {
+            device_.write_sector(sector, prepared.sectors.at(sector));
+            require(same_save_baseline(prepared, device_.read()), "New profile sector readback failed", Errc::protocol);
+        }
+        if (fallback_slot) {
+            device_.activate(fallback, fallback_slot);
+            const auto running = device_.read();
+            require(same_save_baseline(expected, running), "Device changed during profile activation", Errc::conflict);
+            verify_runtime(running, fallback, fallback_slot);
+        }
+        require(!device_.conflicts_running(), "Conflicting application started before directory write", Errc::conflict);
+        device_.write_profile_directory(directory);
+        auto actual = device_.read();
+        verify_target(actual);
+        return {SaveState::success, "Profile directory verified", backup, std::move(actual)};
+    } catch (const std::exception& e) {
+        // 新槽位未验证时不更新目录。连接中断后只读回核实，不重复提交目录。
+        try {
+            device_.reconnect();
+            auto actual = device_.read();
+            if (same_storage(prepared, actual) || same_storage(base, actual))
+                return {SaveState::failed, std::string("Profile directory unchanged: ") + e.what(), backup};
+            verify_target(actual);
+            return {SaveState::success, "Profile directory verified after reconnect", backup, std::move(actual)};
+        } catch (const std::exception&) { /* 目标状态无法验证，保留原始错误和备份。 */ }
+        return {SaveState::uncertain, e.what(), backup};
+    }
+}
+
 /** 写入前比较原始板载数据与模式、配置和档位，防止陈旧草稿覆盖外部修改。 */
 bool same_save_baseline(const Snapshot& a, const Snapshot& b) {
     return same_storage(a, b) && a.mode == b.mode && a.active_sector == b.active_sector && a.dpi_index == b.dpi_index;
@@ -71,12 +198,7 @@ SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target,
     const bool changed = base.sectors.at(sector) != target.sectors.at(sector);
     const bool activate = changed || base.active_sector != sector || base.mode != 1 || (dpi_index && *dpi_index != base.dpi_index);
     if (!activate) return {SaveState::unchanged, "No changes; no backup or device write", {}, std::move(fresh)};
-    const auto backup = backups_.persist(fresh);
-    // 备份可能耗时：在第一条变更命令之前再检查一次外部进程和设备快照。
-    require(!device_.conflicts_running(), "Conflicting application started; device not written", Errc::conflict);
-    auto before_write = device_.read();
-    require(same_save_baseline(fresh, before_write),
-            "Device changed during backup; device not written", Errc::conflict);
+    const auto backup = backup_for_write(device_, backups_, fresh);
     auto verify_storage = [&](const Snapshot& readback) { return same_storage(target, readback); };
     if (changed) {
         try {
@@ -110,17 +232,7 @@ SaveResult ConfigService::transact(const Snapshot& base, const Snapshot& target,
         device_.activate(sector, dpi_index);
         auto running = device_.read();
         if (!verify_storage(running)) return {SaveState::uncertain, "Storage changed during activation", backup};
-        require(running.mode == 1 && running.active_sector == sector && (!dpi_index || running.dpi_index == *dpi_index),
-                "Active profile/DPI verification failed", Errc::protocol);
-        auto rate = target.sectors.at(sector)[0];
-        if (base.caps.rate_mask) require(running.rate_ms == rate, "Runtime report rate verification failed", Errc::protocol);
-        if (!base.caps.dpi_values.empty()) {
-            require(running.dpi_index < 5, "Runtime DPI slot is invalid", Errc::protocol);
-            auto offset = static_cast<std::size_t>(3 + 2 * running.dpi_index);
-            const auto& data = target.sectors.at(sector);
-            auto expected = static_cast<std::uint16_t>(data[offset] | (data[offset + 1] << 8));
-            require(expected && running.current_dpi == expected, "Runtime DPI verification failed", Errc::protocol);
-        }
+        verify_runtime(running, sector, dpi_index);
         return {SaveState::success, "Persisted, byte-for-byte readback and runtime state verified", backup, std::move(running)};
     } catch (const std::exception& e) {
         // 激活命令同样不能自动重发；重新读取后分别报告持久化与运行状态。

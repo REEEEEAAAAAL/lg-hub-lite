@@ -78,7 +78,7 @@ Bytes read_memory_sector(Protocol& protocol, std::uint8_t feature, std::uint16_t
     return data;
 }
 void write_memory_sector(Protocol& protocol, std::uint8_t feature, std::uint16_t sector, const Bytes& data) {
-    require(feature && sector > 0 && sector <= 16 && (data.size() == 255 || data.size() == 256) && valid_crc(data),
+    require(feature && sector <= 16 && (data.size() == 255 || data.size() == 256) && valid_crc(data),
             "Invalid sector write");
     const auto size = static_cast<std::uint16_t>(data.size());
     std::array<std::uint8_t, 6> start{static_cast<std::uint8_t>(sector >> 8), static_cast<std::uint8_t>(sector),

@@ -1,4 +1,6 @@
 #include "../src/gui.hpp"
+#include <cmath>
+#include <commctrl.h>
 #include <iostream>
 
 using namespace lgh;
@@ -44,14 +46,20 @@ ConnectedDevice target(const Snapshot& s) {
     return {{L"test-path", 0x046d, 0xc547, 0xff00, 2, 20, 20, L"fixture"}, 1, s};
 }
 struct Backend final : EditorBackend {
-    std::uint16_t sensor = 3500;
+    Snapshot saved = sample();
+    std::uint16_t sensor = saved.current_dpi;
     std::vector<std::uint16_t> previews;
     std::optional<WriteRequest> last_write;
     std::optional<std::uint16_t> lose_preview_reply;
-    Scan scan() override { throw std::runtime_error("Unexpected live scan"); }
+    bool fail_next_restore = false;
+    Scan scan() override {
+        auto current = saved;
+        current.current_dpi = sensor;
+        return {{target(current)}, false, {}};
+    }
     SaveResult write(const WriteRequest& request) override {
         last_write = request;
-        auto saved = request.base.snapshot;
+        saved = request.base.snapshot;
         check(sensor == saved.current_dpi, "Saving should end the runtime preview first");
         saved.sectors.at(request.patch.sector) = apply_patch(saved, request.patch);
         const auto settings = profile_settings(saved, request.patch.sector);
@@ -59,12 +67,29 @@ struct Backend final : EditorBackend {
         sensor = saved.current_dpi = settings.dpi.values[saved.dpi_index];
         return {SaveState::success, "verified", "test.lghbackup", saved};
     }
-    void preview_dpi(const ConnectedDevice&, std::uint16_t expected, std::uint16_t value,
-                     std::optional<std::uint16_t> alternate) override {
-        check(sensor == expected || sensor == alternate, "Preview did not carry forward the current device DPI");
+    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::uint16_t expected,
+                                             std::uint16_t value, bool restoring) override {
+        check(restoring || sensor == expected, "Preview did not carry forward the actual DPI");
         previews.push_back(value);
-        sensor = value;
+        if (restoring && fail_next_restore) {
+            fail_next_restore = false;
+            throw Error(Errc::disconnected, "Cannot restore until reconnect");
+        }
+        sensor = value >= 13000 ? static_cast<std::uint16_t>(value + 25) : value;
         if (value == lose_preview_reply) throw Error(Errc::timeout, "Lost the device reply");
+        return sensor;
+    }
+    Snapshot switch_runtime(const ConnectedDevice& base, const Evidence&, std::uint16_t sector,
+                            std::optional<std::uint8_t> slot, bool) override {
+        check(sensor == base.snapshot.current_dpi, "Tray command should stop preview first");
+        const auto settings = profile_settings(saved, sector);
+        saved.active_sector = static_cast<std::uint8_t>(sector);
+        saved.dpi_index = slot.value_or(settings.dpi.default_index);
+        sensor = saved.current_dpi = settings.dpi.values.at(saved.dpi_index);
+        return saved;
+    }
+    SaveResult change_profile(const ConnectedDevice&, const Evidence&, std::uint16_t, std::optional<std::uint16_t>) override {
+        throw std::runtime_error("Unexpected directory write");
     }
     Evidence load_evidence(const std::filesystem::path&) override { return proof(sample()); }
     std::filesystem::path evidence_location() override { return {}; }
@@ -105,14 +130,15 @@ void check_dpi_preview() {
     const auto original = sample();
     read(app, original);
     check(app.applied_dpi_slot() == 3 && app.marker == 3, "Initial active DPI slot");
-    app.select_dpi(1, 1500, false);
-    check(app.marker == 1 && app.applied_dpi_slot() == 3 && !app.preview_job,
-          "Selecting a marker should highlight it before changing the sensor");
+    app.select_dpi(1, 1500);
+    app.accept_result();
+    check(app.marker == 1 && app.applied_dpi_slot() == 1 && backend.sensor == 1500,
+          "Selecting a marker should preview its saved value");
     app.select_dpi(1, 1750, true);
     app.select_dpi(1, 1850, true);
     app.accept_result();
     app.accept_result();
-    check(backend.previews == std::vector<std::uint16_t>{1750, 1850} && backend.sensor == 1850 &&
+    check(backend.previews == std::vector<std::uint16_t>{1500, 1750, 1850} && backend.sensor == 1850 &&
           app.applied_dpi_slot() == 1 && !backend.last_write && app.base->snapshot == original,
           "Preview should use the latest DPI without saving the profile");
     app.save();
@@ -129,14 +155,121 @@ void check_dpi_preview() {
     check(backend.sensor == 1850 && app.marker == 1 && app.draft->dpi.values[0] == 800 && !app.dirty(),
           "Discard during a preview should restore the last saved runtime DPI");
 
-    backend.lose_preview_reply = 1000;
-    app.select_dpi(0, 1000, true);
+    app.select_dpi(0, 13000);
     app.accept_result();
-    check(!app.applied_dpi_slot(), "A lost preview reply should not mark the attempted DPI as applied");
+    check(app.applied_dpi_slot() == 0 && app.live_preview->value == 13025 && app.draft->dpi.values[0] == 13000,
+          "Preview should show the verified sensor value and retain the requested draft value");
+    app.select_dpi(0, 13500);
+    app.accept_result();
     app.discard();
-    app.accept_result(); // The checked restore is followed by a fresh read after the timeout.
-    if (app.worker.joinable()) app.accept_result();
-    check(backend.sensor == 1850 && !app.dirty(), "Discard should recover a preview whose reply was lost");
+    app.accept_result();
+    check(backend.sensor == 1850 && !app.dirty(), "Discard should restore after a differing DPI readback");
+}
+
+/** 预览命令已执行但未收到读回，且第一次恢复断连。两种按钮顺序都应恢复原值。 */
+void check_dpi_recovery(bool reload_first) {
+    Backend backend;
+    Window app(nullptr, backend);
+    app.evidence_path = L"fixture";
+    read(app, sample());
+    backend.lose_preview_reply = 13000;
+    app.select_dpi(0, 13000);
+    app.accept_result();
+    check(backend.sensor == 13025 && !app.applied_dpi_slot() && app.unverified_preview,
+          "Unverified preview should retain a recovery baseline");
+    backend.fail_next_restore = true;
+    auto reload = [&] { app.read(); while (app.worker.joinable()) app.accept_result(); };
+    auto discard = [&] { app.discard(); while (app.worker.joinable()) app.accept_result(); };
+    if (reload_first) reload();
+    else discard();
+    check(app.unverified_preview && app.base->snapshot.current_dpi == 3500 && app.dirty(),
+          "Failed restoration should retain the original DPI and allow a retry");
+    if (reload_first) { discard(); reload(); }
+    else { reload(); discard(); }
+    check(backend.sensor == 3500 && app.applied_dpi_slot() == 3 && !app.dirty() && app.matches_latest(),
+          "Reload and discard should recover a preview that applied a different value");
+}
+
+LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
+    if (message == WM_COMMAND || message == WM_DRAWITEM || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT)
+        return reinterpret_cast<Window*>(context)->dispatch(message, w, l);
+    return DefSubclassProc(hwnd, message, w, l);
+}
+
+/** 以原生子窗口的命中和通知验证输入框、标尺、按键标注的入口，无需向系统注入输入。 */
+void check_native_controls() {
+    Backend backend;
+    const auto instance = GetModuleHandleW(nullptr);
+    Window app(instance, backend);
+    INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&common);
+    app.hwnd = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 1048, 763,
+                               nullptr, nullptr, instance, nullptr);
+    check(app.hwnd != nullptr, "Cannot create fixture window");
+    struct FixtureWindow { HWND handle; ~FixtureWindow() { DestroyWindow(handle); } } fixture{app.hwnd};
+    SetWindowSubclass(app.hwnd, forward_editor_commands, 1, reinterpret_cast<DWORD_PTR>(&app));
+    app.theme();
+    app.create_view();
+    read(app, sample());
+    const auto hit_center = [&](HWND child) {
+        RECT rect{};
+        GetClientRect(child, &rect);
+        POINT center{rect.right / 2, rect.bottom / 2};
+        MapWindowPoints(child, app.hwnd, &center, 1);
+        return ChildWindowFromPointEx(app.hwnd, center, CWP_SKIPINVISIBLE);
+    };
+    const auto edit = app.control(dpi_value_first + 1);
+    check(hit_center(edit) == edit, "DPI input background intercepted a digit click");
+    RECT track_box{}, label_box{};
+    GetWindowRect(app.dpi_track, &track_box);
+    GetWindowRect(app.dpi_labels[1], &label_box);
+    check(label_box.top - track_box.bottom >= 16, "DPI fields should have breathing room below the track");
+    const auto dc = GetDC(edit);
+    SendMessageW(app.hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(edit));
+    const auto input_tint = GetTextColor(dc);
+    SendMessageW(app.hwnd, WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(app.dpi_labels[1]));
+    const auto label_tint = GetTextColor(dc);
+    ReleaseDC(edit, dc);
+    check(input_tint == app.dpi_tint(1) && label_tint == input_tint, "DPI field and label differ from the track color");
+    const auto click_edit = [&](unsigned position) {
+        const auto point = SendMessageW(edit, EM_POSFROMCHAR, position, 0);
+        SendMessageW(edit, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW(edit, WM_LBUTTONUP, 0, point);
+        DWORD first = 0, last = 0;
+        SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&first), reinterpret_cast<LPARAM>(&last));
+        check(first == position && last == position, "Native DPI input lost the requested caret position");
+    };
+    click_edit(1);
+    while (app.worker.joinable()) app.accept_result();
+    check(app.applied_dpi_slot() == 1 && backend.sensor == 1500, "Clicking the DPI input did not preview");
+    click_edit(3);
+    SendMessageW(edit, EM_SETSEL, 1, 2);
+    SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"8"));
+    while (app.worker.joinable()) app.accept_result();
+    check(backend.sensor == 1800 && app.draft->dpi.values[1] == 1800 &&
+          SendMessageW(edit, EM_GETSEL, 0, 0) == MAKELRESULT(2, 2),
+          "Editing a digit did not preview or preserve the caret");
+
+    RECT track{};
+    GetClientRect(app.dpi_track, &track);
+    const auto x = static_cast<int>(std::lround(36 + (track.right - 72) * 0.66 * (2000 - 100) / (4000 - 100)));
+    const auto point = MAKELPARAM(x, track.bottom - 24);
+    SendMessageW(app.dpi_track, WM_LBUTTONDOWN, MK_LBUTTON, point);
+    SendMessageW(app.dpi_track, WM_LBUTTONUP, 0, point);
+    while (app.worker.joinable()) app.accept_result();
+    check(app.applied_dpi_slot() == 2 && backend.sensor == 2000, "Clicking a marker without dragging did not preview");
+
+    app.switch_runtime(1, 4);
+    while (app.worker.joinable()) app.accept_result();
+    check(backend.sensor == 5000 && app.applied_dpi_slot() == 4 && app.draft->dpi.values[1] == 1800 && app.dirty(),
+          "Tray DPI selection should end preview and preserve unrelated edits");
+
+    SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+    const auto callout = app.control(diagram_first + 1);
+    check(hit_center(callout) == callout, "Mouse canvas intercepted the mapping callout");
+    SendMessageW(callout, BM_CLICK, 0, 0);
+    check(app.slot == 1 && SendMessageW(app.control(action_id), CB_GETDROPPEDSTATE, 0, 0),
+          "Clicking the callout did not open the binding selector");
 }
 }
 
@@ -144,6 +277,9 @@ int main() {
     try {
         check_photos();
         check_dpi_preview();
+        check_dpi_recovery(true);
+        check_dpi_recovery(false);
+        check_native_controls();
         Backend backend;
         Window app(nullptr, backend);
         const auto original = sample();

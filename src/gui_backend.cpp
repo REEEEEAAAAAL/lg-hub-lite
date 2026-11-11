@@ -67,18 +67,47 @@ public:
                             request.allow_mode_switch, request.active_dpi);
     }
 
-    void preview_dpi(const ConnectedDevice& base, std::uint16_t expected, std::uint16_t value,
-                     std::optional<std::uint16_t> alternate) override {
-        HidDevice device(base.collection, base.index);
+    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice& base, std::uint16_t expected,
+                                             std::uint16_t value, bool restoring) override {
         try {
-            device.set_runtime_dpi(base.snapshot, expected, value, alternate);
+            HidDevice device(base.collection, base.index);
+            try {
+                return device.set_runtime_dpi(base.snapshot, expected, value, restoring);
+            } catch (const Error& e) {
+                // 恢复可以用新会话重试。上次命令可能已生效，因此重试会先读取实际 DPI。
+                if (!restoring ||
+                    (e.code != Errc::io && e.code != Errc::disconnected && e.code != Errc::timeout && e.code != Errc::protocol)) throw;
+                device.reconnect();
+                return device.set_runtime_dpi(base.snapshot, expected, value, true);
+            }
         } catch (const Error& e) {
-            // 仅恢复原值时可安全重试。新会话会先读回，首次恢复已生效时无需再发设置命令。
-            if (value != base.snapshot.current_dpi ||
-                (e.code != Errc::io && e.code != Errc::disconnected && e.code != Errc::timeout && e.code != Errc::protocol)) throw;
-            device.reconnect();
-            device.set_runtime_dpi(base.snapshot, expected, value, alternate);
+            if (!restoring || (e.code != Errc::disconnected && e.code != Errc::io && e.code != Errc::timeout)) throw;
+            // 拔掉接收器或数据线后，只有同一只鼠标的另一连接可以继续恢复预览。
+            const auto candidates = scan();
+            const auto replacement = std::find_if(candidates.devices.begin(), candidates.devices.end(), [&](const auto& other) {
+                return (other.collection.path != base.collection.path || other.index != base.index) &&
+                       same_device(base.snapshot.identity, other.snapshot.identity);
+            });
+            if (replacement == candidates.devices.end()) throw;
+            if (!same_save_baseline(base.snapshot, replacement->snapshot)) return {};
+            HidDevice device(replacement->collection, replacement->index);
+            return device.set_runtime_dpi(base.snapshot, expected, value, true);
         }
+    }
+
+    Snapshot switch_runtime(const ConnectedDevice& base, const Evidence& evidence, std::uint16_t sector,
+                            std::optional<std::uint8_t> slot, bool allow_mode_switch) override {
+        require(writes_enabled(), "This build disables device writes", Errc::unsupported);
+        HidDevice device(base.collection, base.index);
+        return switch_onboard_runtime(device, base.snapshot, evidence, sector, slot, allow_mode_switch);
+    }
+
+    SaveResult change_profile(const ConnectedDevice& base, const Evidence& evidence, std::uint16_t sector,
+                              std::optional<std::uint16_t> source) override {
+        require(writes_enabled(), "This build disables device writes", Errc::unsupported);
+        HidDevice device(base.collection, base.index);
+        FileBackups backups(backup_directory());
+        return ConfigService(device, backups).change_profile(base.snapshot, evidence, sector, source);
     }
 
     /** 目录中的两份诊断快照及动作验收文件作为同一组证据验证。 */

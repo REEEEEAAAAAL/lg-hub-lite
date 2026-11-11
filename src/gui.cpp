@@ -273,11 +273,10 @@ void Window::start(std::function<Outcome()> job, bool write) {
 
 /** 显式读取时重新枚举端点。正在运行的事务结束后再处理恢复窗口发出的读取请求。 */
 void Window::read() {
-    if (hidden || modal) return;
+    if (modal) return;
     if (busy && !preview_job) { refresh_pending = true; return; }
     if (stop_preview([this] { read(); })) return;
     preview_blocked = false;
-    preview_restore_failed = false;
     fresh = false;
     status_text(L"正在查找并读取鼠标……");
     start([this, path = evidence_path] {
@@ -308,18 +307,18 @@ std::optional<unsigned> Window::applied_dpi_slot() const {
  * 选中标尺档位即设置保存的运行目标。拖动更新同一档位，HID 忙时仅保留最新位置，
  * 避免快速拖动把旧位置堆积到松手之后。草稿与设备确认过的运行值分别显示。
  */
-void Window::select_dpi(unsigned index, std::uint16_t value, bool preview) {
+void Window::select_dpi(unsigned index, std::uint16_t value, bool update_text) {
     if (!can_edit_dpi() || index >= dpi_text.size() || !draft->dpi.values[index] ||
         !supports_dpi(base->snapshot.caps, value)) return;
     const auto& snapshot = base->snapshot;
     marker = index;
     draft->dpi.values[index] = value;
-    dpi_text[index] = std::to_wstring(value);
+    if (update_text) dpi_text[index] = std::to_wstring(value);
     dpi_valid[index] = true;
     const auto slot = static_cast<std::uint8_t>(index);
     draft->active_dpi = snapshot.mode == 1 && snapshot.active_sector == sector && snapshot.dpi_index == slot
         ? std::nullopt : std::optional(slot);
-    if (preview && !preview_blocked && access_issue().empty() && supports_dpi(snapshot.caps, snapshot.current_dpi)) {
+    if (!preview_blocked && access_issue().empty() && supports_dpi(snapshot.caps, snapshot.current_dpi)) {
         const DpiPreview target{value, slot};
         if (preview_job) queued_preview = target;
         else if (live_preview ? live_preview->value != value || live_preview->slot != slot :
@@ -332,19 +331,13 @@ void Window::select_dpi(unsigned index, std::uint16_t value, bool preview) {
 void Window::run_preview(DpiPreview target) {
     const auto expected = live_preview ? live_preview->value : base->snapshot.current_dpi;
     preview_job = target;
-    start([this, device = *base, expected, target, alternate = unverified_preview] {
-        backend.preview_dpi(device, expected, target.value, alternate);
-        return std::monostate{};
+    start([this, device = *base, expected, target] {
+        return DpiReadback{backend.preview_dpi(device, expected, target.value, !target.slot)};
     });
     if (!busy) {
         preview_job.reset();
-        if (auto next = std::exchange(after_preview, {})) {
-            live_preview.reset();
-            unverified_preview.reset();
-            fresh = false;
-            preview_restore_failed = true;
-            next();
-        }
+        after_preview = {};
+        render();
     }
 }
 
@@ -373,25 +366,38 @@ void Window::accept_result() {
     busy = writing = false;
     const bool connection_stable = job_epoch == connection_epoch;
     if (auto target = std::exchange(preview_job, {})) {
+        auto next = std::exchange(after_preview, {});
         if (const auto* failure = std::get_if<Failure>(&outcome)) {
             preview_blocked = true;
-            preview_restore_failed = !target->slot;
             queued_preview.reset();
-            if (target->slot && failure->code != Errc::conflict && failure->code != Errc::unsupported)
-                unverified_preview = target->value;
+            if (!target->slot || (failure->code != Errc::conflict && failure->code != Errc::unsupported))
+                unverified_preview = true;
             if (!target->slot || !connection_stable || failure->code == Errc::conflict ||
                 failure->code == Errc::timeout || failure->code == Errc::disconnected) fresh = false;
-            status_text((target->slot ? L"DPI 预览失败。 " : L"预览前的 DPI 待核实。 ") + failure_text(*failure), Tone::warning);
-        } else if (target->slot) {
-            live_preview = target;
-            unverified_preview.reset();
+            status_text((target->slot ? L"DPI 预览失败。 " : L"尚未恢复预览前的 DPI。 ") + failure_text(*failure), Tone::warning);
+            // 恢复失败时保留基准和恢复责任，下一次重新读取或放弃草稿会再次尝试。
+            if (!target->slot) {
+                pending_tray_menu.reset();
+                next = {};
+            }
+        } else {
+            const auto actual = std::get<DpiReadback>(outcome).value;
+            if (target->slot && actual) {
+                live_preview = DpiPreview{*actual, target->slot};
+                unverified_preview = false;
+                if (*actual != target->value) {
+                    status_text(L"请求预览 " + std::to_wstring(target->value) + L" DPI，鼠标读回 " +
+                                std::to_wstring(*actual) + L" DPI。", Tone::warning);
+                } else if (status.starts_with(L"请求预览 ")) status_text(L"");
+            } else {
+                live_preview.reset();
+                unverified_preview = preview_blocked = false;
+                if (!actual || !connection_stable) fresh = false;
+                if (status.starts_with(L"请求预览 ")) status_text(L"");
+            }
         }
         outcome = std::monostate{};
-        if (!target->slot) {
-            live_preview.reset();
-            unverified_preview.reset();
-        }
-        if (auto next = std::exchange(after_preview, {})) {
+        if (next) {
             if (!stop_preview(next)) { render(); next(); }
         } else if (auto pending = std::exchange(queued_preview, {});
                    pending && connection_stable && fresh && (pending->value != target->value || pending->slot != target->slot)) {
@@ -399,6 +405,7 @@ void Window::accept_result() {
         } else render();
         return;
     }
+    const auto profile_target = std::exchange(profile_change_target, {});
     bool saved = false;
     if (auto* readback = std::get_if<ReadOutcome>(&outcome)) {
         const auto prior = base;
@@ -425,6 +432,16 @@ void Window::accept_result() {
         evidence_path = std::move(imported->path);
         evidence_note.clear();
         status_text(imported->remembered ? L"已载入本机验收记录。" : L"已载入验收记录，本次运行有效。", Tone::ok);
+    } else if (auto* runtime = std::get_if<RuntimeSelection>(&outcome)) {
+        if (selected) {
+            devices.at(*selected).snapshot = std::move(runtime->snapshot);
+            if (dirty()) base = devices.at(*selected);
+            else adopt(selected, sector);
+        }
+        fresh = connection_stable && selected.has_value();
+        saved = fresh;
+        status_text(fresh ? L"已切换并核对运行设置。" : L"连接已变化，请重新读取。",
+                    fresh ? Tone::ok : Tone::warning);
     } else if (auto* result = std::get_if<SaveResult>(&outcome)) {
         const auto backup = result->backup.empty() ? L"" : L" 备份 " + result->backup.filename().wstring();
         switch (result->state) {
@@ -432,18 +449,20 @@ void Window::accept_result() {
         case SaveState::unchanged:
             if (result->verified_snapshot && selected) {
                 devices.at(*selected).snapshot = std::move(*result->verified_snapshot);
-                adopt(selected, sector);
+                adopt(selected, profile_target.value_or(sector));
                 saved = true;
             }
             fresh = connection_stable && saved;
             if (!saved) status_text(L"状态待核实。请重新读取设备。", Tone::warning);
             else if (!fresh) status_text(L"设备已验证保存结果，随后连接变化。请重新读取。" + backup, Tone::warning);
-            else status_text(result->state == SaveState::success ? L"已写入鼠标并验证读回与生效状态。" + backup :
+            else status_text(profile_target ? L"已更新并核对板载配置列表。" + backup :
+                             result->state == SaveState::success ? L"已写入鼠标并验证读回与生效状态。" + backup :
                              L"设备设置已一致。", Tone::ok);
             break;
         case SaveState::failed:
             fresh = false;
-            status_text(L"保存失败，已核对原配置。重新读取后可继续。" + backup, Tone::warning);
+            status_text((profile_target ? L"配置列表未更改。请重新读取设备状态。" :
+                         L"保存失败，已核对原配置。重新读取后可继续。") + backup, Tone::warning);
             break;
         case SaveState::persisted_activation_failed:
             fresh = false;
@@ -451,12 +470,14 @@ void Window::accept_result() {
             break;
         case SaveState::uncertain:
             fresh = false;
-            status_text(L"状态待核实。请重新读取，可在核实后选择恢复备份。" + backup, Tone::warning);
+            status_text((profile_target ? L"配置列表状态待核实。请重新读取。" :
+                         L"状态待核实。请重新读取，可在核实后选择恢复备份。") + backup, Tone::warning);
             break;
         }
     } else if (auto* failure = std::get_if<Failure>(&outcome)) {
         if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
-            failure->code == Errc::timeout || failure->code == Errc::io || !connection_stable) fresh = false;
+            failure->code == Errc::timeout || failure->code == Errc::io ||
+            (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
         status_text((was_write ? L"操作失败。 " : L"无法完成操作。 ") + failure_text(*failure), Tone::warning);
     }
     outcome = std::monostate{};
@@ -466,6 +487,10 @@ void Window::accept_result() {
     if (std::exchange(close_pending, false)) {
         // 写入失败时保留结果和草稿，下一次关闭由用户重新决定。
         if (!was_write || saved) request_close();
+        if (!IsWindow(hwnd) || busy) return;
+    }
+    if (auto point = std::exchange(pending_tray_menu, {})) {
+        tray_menu(*point, false);
         if (!IsWindow(hwnd) || busy) return;
     }
     if (std::exchange(refresh_pending, false) && !hidden) read();
@@ -512,6 +537,44 @@ void Window::adopt(std::optional<std::size_t> index, std::uint16_t preferred_sec
         } else preferred_sector = 0;
     } else preferred_sector = 0;
     set_profile(preferred_sector);
+}
+
+std::optional<std::uint16_t> Window::unused_profile() const {
+    if (!draft || !base) return {};
+    const auto capacity = layout(base->snapshot).profiles;
+    for (std::uint16_t candidate = 1; candidate <= capacity; ++candidate)
+        if (std::find(profiles.begin(), profiles.end(), candidate) == profiles.end()) return candidate;
+    return {};
+}
+
+/** 确认后立即提交目录变更。先结束预览，成功读回后才改用新配置并清除旧草稿。 */
+void Window::change_profile(bool add) {
+    if (busy || !draft || !access_issue().empty()) return;
+    const auto target = add ? unused_profile() : profiles.size() > 1 ? std::optional(sector) : std::nullopt;
+    if (!target) return;
+    const auto source = add ? std::optional(sector) : std::nullopt;
+    const auto operation = add ? L"新增配置" : L"删除当前编辑配置";
+    auto prompt = add ? L"将把已保存的配置 " + std::to_wstring(sector) + L" 复制到板载槽位 " +
+                        std::to_wstring(*target) + L"。" :
+                        L"将从鼠标的配置列表中移除配置 " + std::to_wstring(sector) + L"。";
+    if (!add && base->snapshot.mode == 1 && base->snapshot.active_sector == sector) {
+        const auto fallback = profiles.front() == sector ? profiles.at(1) : profiles.front();
+        prompt += L" 鼠标将先切换到配置 " + std::to_wstring(fallback) + L"。";
+    }
+    if (dirty()) prompt += L" 操作成功后将丢弃当前草稿。";
+    prompt += L" 程序会先备份鼠标当前配置。";
+    if (ask(operation, prompt, {{IDYES, operation}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
+        !access_issue().empty()) return;
+    auto commit = [this, target = *target, source] {
+        if (!access_issue().empty()) return;
+        profile_change_target = target;
+        status_text(L"正在备份、更新并核对板载配置列表……");
+        start([this, device = *base, record = *evidence, target, source] {
+            return backend.change_profile(device, record, target, source);
+        }, true);
+        if (!busy) profile_change_target.reset();
+    };
+    if (!stop_preview(commit)) commit();
 }
 
 /** 先在工作线程验证文件夹中的全部证据，通过后才替换当前路径与验收记录。 */
@@ -594,12 +657,12 @@ void Window::restore() {
 
 /** 放弃编辑时采用最近读取的配置。已知连接状态过期时再发起一次只读读取。 */
 void Window::discard() {
-    if (!dirty()) return;
+    if (!dirty() && !unverified_preview && !live_preview && !preview_job) return;
     if (stop_preview([this] { discard(); })) return;
     adopt(selected ? selected : devices.empty() ? std::nullopt : std::optional<std::size_t>(0), sector);
-    if (!preview_restore_failed) status_text(L"已放弃本地草稿。");
+    status_text(L"已放弃本地草稿。");
     render();
-    if (!fresh && !preview_restore_failed) read();
+    if (!fresh) read();
 }
 
 /** 返回是否允许调用方直接离开草稿。保存选项启动异步事务，关闭由结果处理决定。 */
@@ -725,19 +788,17 @@ void Window::remove_tray() {
 
 /**
  * 先建立通知区入口，再隐藏窗口，避免 Explorer 暂不可用时无法找回应用。
- * 隐藏后使运行读数失效并释放实物图，保留本地草稿。若事务仍在进行，让它按原顺序完成，
- * 设备会话和工作线程随后退出。托盘不为更新读数启动新的设备操作。
+ * 隐藏后保留最近读回和草稿，释放实物图。托盘切换在执行前重新核对设备。
  */
 void Window::minimize() {
     if (modal || hidden) return;
     if (stop_preview([this] { minimize(); })) return;
-    if (!add_tray()) {
+    if (!has_tray && !add_tray()) {
         status_text(L"通知区域暂不可用，窗口仍可从任务栏打开。", Tone::warning);
         ShowWindow(hwnd, SW_MINIMIZE);
         return;
     }
     hidden = true;
-    fresh = false;
     ShowWindow(hwnd, SW_HIDE);
     // 托盘不需要两张实物图，重新打开按键页时再加载位图。
     for (auto& photo : photos) {
@@ -751,28 +812,63 @@ void Window::open() {
     if (modal) return;
     const bool restoring = hidden || IsIconic(hwnd);
     hidden = false;
-    remove_tray();
+    if (!has_tray) add_tray();
     if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
     else ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     if (restoring) read();
 }
 
-/** 通过 Shell 回调提供的坐标打开菜单。取消时把键盘焦点交还通知区。 */
-void Window::tray_menu(POINT point) {
+/**
+ * 档位取鼠标当前板载配置的已保存值。缓存失效时按需读取，切换命令执行前再核对设备。
+ * 菜单交互由 Explorer 回调触发，窗口和托盘空闲期间都不轮询。
+ */
+void Window::tray_menu(POINT point, bool refresh_if_stale) {
+    if (modal || pending_tray_menu) return;
+    if (refresh_if_stale && !busy && !fresh) {
+        pending_tray_menu = point;
+        read();
+        if (busy) return;
+        pending_tray_menu.reset();
+    }
+    const auto can_switch = !busy && base && !damaged && access_issue().empty();
+    const std::uint16_t active = base && base->snapshot.mode == 1 ? base->snapshot.active_sector : 0;
+    std::optional<ProfileSettings> settings;
+    if (!damaged && active && std::find(profiles.begin(), profiles.end(), active) != profiles.end())
+        settings = profile_settings(base->snapshot, active);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, 1, L"打开");
-    AppendMenuW(menu, MF_STRING, 2, L"退出");
-    SetMenuDefaultItem(menu, 1, FALSE);
+    constexpr UINT open_item = 1, exit_item = 2, dpi_first = 10, profile_first = 20;
+    AppendMenuW(menu, MF_STRING, open_item, L"打开主界面");
+    for (std::uint8_t i = 0; i < dpi_text.size(); ++i) {
+        const auto value = settings ? settings->dpi.values[i] : 0;
+        const auto label = L"第" + std::to_wstring(i + 1) + L"档 • " + (value ? std::to_wstring(value) : L"—");
+        const UINT flags = (can_switch && value ? MF_ENABLED : MF_GRAYED) |
+            (settings && base->snapshot.dpi_index == i ? MF_CHECKED : MF_UNCHECKED);
+        AppendMenuW(menu, MF_STRING | flags, dpi_first + i, label.c_str());
+    }
+    if (const auto submenu = CreatePopupMenu()) {
+        for (const auto profile : profiles) {
+            const auto label = L"配置 " + std::to_wstring(profile);
+            AppendMenuW(submenu, MF_STRING | (can_switch ? MF_ENABLED : MF_GRAYED) |
+                        (active == profile ? MF_CHECKED : MF_UNCHECKED), profile_first + profile, label.c_str());
+        }
+        if (profiles.empty()) AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, L"暂无可用配置");
+        if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu), L"切换配置")) DestroyMenu(submenu);
+    }
+    AppendMenuW(menu, MF_STRING, exit_item, L"退出软件");
+    SetMenuDefaultItem(menu, open_item, FALSE);
     SetForegroundWindow(hwnd);
     if (point.x == -1 && point.y == -1) GetCursorPos(&point);
-    const auto command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                                          point.x, point.y, hwnd, nullptr);
+    const auto command = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                                            point.x, point.y, hwnd, nullptr));
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    if (command == 1) open();
-    else if (command == 2) request_close();
+    if (command == open_item) open();
+    else if (command == exit_item) request_close();
+    else if (command >= dpi_first && command < dpi_first + dpi_text.size())
+        switch_runtime(active, static_cast<std::uint8_t>(command - dpi_first));
+    else if (command > profile_first) switch_runtime(static_cast<std::uint16_t>(command - profile_first), {});
     else {
         NOTIFYICONDATAW icon{};
         icon.cbSize = sizeof(icon);
@@ -782,6 +878,20 @@ void Window::tray_menu(POINT point) {
     }
 }
 
+/** 托盘立即切换设备已保存的设置，独立于主界面草稿。 */
+void Window::switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot) {
+    if (modal || (busy && !preview_job) || !base || damaged || !access_issue().empty()) return;
+    if (stop_preview([this, target, dpi_slot] { switch_runtime(target, dpi_slot); })) return;
+    const bool switch_mode = base->snapshot.mode != 1;
+    if (switch_mode && (dpi_slot || ask(L"使用鼠标的板载配置", L"鼠标将切换到板载模式并启用所选配置。",
+                                      {{IDYES, L"切换配置"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES)) return;
+    if (!access_issue().empty()) return;
+    status_text(L"正在切换并核对运行设置……");
+    start([this, device = *base, record = *evidence, target, dpi_slot, switch_mode] {
+        return RuntimeSelection{backend.switch_runtime(device, record, target, dpi_slot, switch_mode)};
+    }, true);
+}
+
 /**
  * 设备和电源事件只让缓存失效，并用连接代数识别跨拔插返回的旧结果。
  * HID 读取由用户操作或窗口恢复触发，其他消息仅更新窗口、托盘或控件状态。
@@ -789,10 +899,8 @@ void Window::tray_menu(POINT point) {
 LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
     if (message_id == open_message) { open(); return 0; }
     if (message_id == taskbar_created) {
-        if (hidden) {
-            remove_tray();
-            if (!add_tray()) open();
-        }
+        has_tray = false;
+        if (!add_tray() && hidden) open();
         return 0;
     }
     switch (message_id) {
@@ -838,7 +946,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_GETMINMAXINFO: {
-        RECT rect{0, 0, scale(760), scale(538)};
+        RECT rect{0, 0, scale(760), scale(min_client_height)};
         adjust_window_rect(rect, dpi);
         auto& info = *reinterpret_cast<MINMAXINFO*>(l);
         MONITORINFO monitor{};
@@ -871,11 +979,16 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         const auto child = reinterpret_cast<HWND>(l);
         const bool field = message_id != WM_CTLCOLORSTATIC ||
             (GetDlgCtrlID(child) >= dpi_value_first && GetDlgCtrlID(child) < dpi_value_first + 5);
+        const auto label = std::find(dpi_labels.begin(), dpi_labels.end(), child);
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
-            child == mapping_preview || child == rate_current || child == modifier_label ||
-            std::find(dpi_labels.begin(), dpi_labels.end(), child) != dpi_labels.end();
-        SetTextColor(dc, child == this->message ? (status_warning ? color.warning : tone == Tone::ok ? color.ok : color.secondary) :
-                     child == summary || child == page_hint ? color.secondary : color.text);
+            child == mapping_preview || child == rate_current || child == modifier_label || label != dpi_labels.end();
+        const auto id = GetDlgCtrlID(child);
+        COLORREF text_color = color.text;
+        if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
+        else if (id >= dpi_value_first && id < dpi_value_first + 5) text_color = dpi_tint(static_cast<unsigned>(id - dpi_value_first));
+        else if (child == this->message) text_color = status_warning ? color.warning : tone == Tone::ok ? color.ok : color.secondary;
+        else if (child == summary || child == page_hint) text_color = color.secondary;
+        SetTextColor(dc, text_color);
         SetBkColor(dc, field ? color.field : panel ? color.panel : color.bg);
         return reinterpret_cast<LRESULT>(field ? field_brush : panel ? panel_brush : bg_brush);
     }
@@ -951,7 +1064,7 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const auto dpi = system_dpi();
-    RECT size{0, 0, MulDiv(1032, static_cast<int>(dpi), 96), MulDiv(704, static_cast<int>(dpi), 96)};
+    RECT size{0, 0, MulDiv(1032, static_cast<int>(dpi), 96), MulDiv(724, static_cast<int>(dpi), 96)};
     adjust_window_rect(size, dpi);
     const auto width = std::min(size.right - size.left, work.right - work.left);
     const auto height = std::min(size.bottom - size.top, work.bottom - work.top);
@@ -961,6 +1074,7 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
                                 nullptr, nullptr, instance, &app);
     if (!hwnd) return 1;
     ShowWindow(hwnd, SW_SHOW);
+    app.add_tray();
     app.read();
     SetEvent(ready.value);
     MSG msg{};

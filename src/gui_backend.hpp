@@ -31,9 +31,13 @@ struct EditorBackend {
     virtual ~EditorBackend() = default;
     virtual Scan scan() = 0;
     virtual SaveResult write(const WriteRequest&) = 0;
-    /** 运行 DPI 调整独立于扇区写入，调用方保存原 DPI 以便撤销。 */
-    virtual void preview_dpi(const ConnectedDevice&, std::uint16_t expected, std::uint16_t value,
-                             std::optional<std::uint16_t> alternate) = 0;
+    /** 返回运行 DPI 读回值；恢复时返回空值表示鼠标已切换到其他板载状态。 */
+    virtual std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::uint16_t expected,
+                                                     std::uint16_t value, bool restoring) = 0;
+    virtual Snapshot switch_runtime(const ConnectedDevice&, const Evidence&, std::uint16_t sector,
+                                    std::optional<std::uint8_t> slot, bool allow_mode_switch) = 0;
+    virtual SaveResult change_profile(const ConnectedDevice&, const Evidence&, std::uint16_t sector,
+                                      std::optional<std::uint16_t> source) = 0;
     virtual Evidence load_evidence(const std::filesystem::path&) = 0;
     virtual std::filesystem::path evidence_location() = 0;
     /** 保存文件夹路径供当前 Windows 用户下次运行使用，原始证据仍保留在选定位置。 */
