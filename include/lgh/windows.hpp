@@ -29,6 +29,11 @@ public:
     Snapshot read() override;
     /** 发现设备时先确认型号，避免读取同一接收器上其他设备的板载数据。 */
     Snapshot read_supported();
+    /**
+     * 核对板载模式、生效槽位和 DPI 档位。已知配置沿用上次读取的板载字节，
+     * 新槽位缺少缓存时才重新读取。调用方在写入前仍须核对完整板载数据。
+     */
+    std::optional<Snapshot> read_profile_change(const Snapshot& previous);
     /** 读取设备上报的电量百分比与充电状态。没有可用百分比时返回空值。 */
     std::optional<BatteryStatus> read_battery();
     /**

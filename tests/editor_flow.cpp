@@ -61,12 +61,33 @@ struct Backend final : EditorBackend {
     std::optional<std::uint16_t> lose_preview_reply;
     bool fail_next_restore = false;
     bool fail_settings_write = false;
+    unsigned profile_reads = 0, full_reads = 0;
     CloseAction saved_close = CloseAction::ask;
     std::optional<bool> saved_startup = false;
     Scan scan() override {
+        ++full_reads;
         auto current = saved;
         current.current_dpi = sensor;
         return {{target(current)}, false, {}};
+    }
+    std::optional<Snapshot> read_profile_change(const ConnectedDevice& previous) override {
+        ++profile_reads;
+        if (saved.mode == previous.snapshot.mode && saved.active_sector == previous.snapshot.active_sector &&
+            saved.dpi_index == previous.snapshot.dpi_index) return {};
+        auto current = previous.snapshot;
+        current.mode = saved.mode;
+        current.active_sector = saved.active_sector;
+        current.dpi_index = saved.dpi_index;
+        current.rate_ms = saved.rate_ms;
+        current.current_dpi = sensor;
+        return current;
+    }
+    /** 模拟固件启用板载配置及其默认档位。 */
+    void press_profile_button(std::uint8_t next) {
+        saved.active_sector = next;
+        const auto settings = profile_settings(saved, next);
+        saved.dpi_index = settings.dpi.default_index;
+        sensor = settings.dpi.values.at(saved.dpi_index);
     }
     SaveResult write(const WriteRequest& request) override {
         last_write = request;
@@ -244,6 +265,101 @@ void check_tray_profile_selection(bool reopen_while_switching) {
     check(app.sector == 2 && app.matches_latest() && app.dirty() && app.draft->rate_hz == 500 &&
           backend.saved.active_sector == 1 && !backend.last_write,
           "Tray profile selection should keep unsaved edits attached to the original profile");
+}
+
+/** 模拟鼠标自行切换板载槽位，再从托盘恢复窗口。 */
+void check_mouse_profile_on_reopen() {
+    Backend backend;
+    Window app(nullptr, backend);
+    app.has_tray = true;
+    read(app, backend.saved);
+    app.minimize();
+    backend.press_profile_button(2);
+    app.dispatch(tray_event, 0, WM_LBUTTONUP);
+    app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+    app.dispatch(tray_event, 0, WM_LBUTTONUP);
+    while (app.worker.joinable()) app.accept_result();
+    check(!app.hidden && backend.full_reads == 1 && backend.profile_reads == 1 && !app.pending_tray_menu,
+          "A tray double-click received during the profile check should cancel the menu and reopen the editor once");
+    check(app.selected && app.devices.at(*app.selected).snapshot.active_sector == 2,
+          "Reopening should read the profile activated by the mouse");
+    check(app.sector == 2 && app.dpi_text[1] == L"1600" && app.applied_dpi_slot() == 1,
+          "Reopening after a mouse profile switch should edit the newly active profile");
+}
+
+/** 走可见窗口的计时器和隐藏窗口的托盘回调，并检查菜单实际使用的读数。 */
+void check_mouse_profile_sync(UINT click) {
+    Backend backend;
+    Window app(nullptr, backend);
+    app.has_tray = true;
+    read(app, backend.saved);
+    auto finish = [&] { while (app.worker.joinable()) app.accept_result(); };
+
+    backend.press_profile_button(2);
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    finish();
+    check(app.matches_latest() && app.sector == 2 && app.dpi_text[1] == L"1600" && app.applied_dpi_slot() == 1,
+          "The visible editor should automatically follow a physical profile switch");
+
+    app.set_profile(1);
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    finish();
+    check(app.sector == 1 && app.matches_latest(), "An unchanged runtime profile should preserve the editor selection");
+
+    app.set_profile(2);
+    app.draft->rate_hz = 500;
+    app.minimize();
+    backend.press_profile_button(1);
+    const auto reads = backend.profile_reads;
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    check(!app.worker.joinable(), "The hidden editor should defer reading until a tray interaction");
+    app.dispatch(tray_event, 0, click);
+    check(app.pending_tray_menu && app.worker.joinable(),
+          "A tray click should start opening the menu immediately, without a click timer");
+    finish();
+    check(backend.profile_reads == reads + 1 && backend.full_reads == 0 && !app.pending_tray_menu && app.fresh && app.selected &&
+          app.devices.at(*app.selected).snapshot.active_sector == 1 && app.sector == 2 &&
+          app.draft->rate_hz == 500 && app.dirty() && !app.matches_latest(),
+          "The tray menu should refresh runtime data without a full scan and keep the old draft guarded");
+
+    const auto menu = app.create_tray_menu();
+    check(menu != nullptr, "Cannot build the tray menu");
+    wchar_t label[64]{};
+    GetMenuStringW(menu, 2, label, static_cast<int>(std::size(label)), MF_BYPOSITION);
+    const auto profiles = GetSubMenu(menu, 6);
+    const bool checked = (GetMenuState(menu, 4, MF_BYPOSITION) & MF_CHECKED) != 0 &&
+        profiles && (GetMenuState(profiles, 0, MF_BYPOSITION) & MF_CHECKED) != 0 &&
+        (GetMenuState(profiles, 1, MF_BYPOSITION) & MF_CHECKED) == 0;
+    DestroyMenu(menu);
+    check(checked && std::wstring_view(label).ends_with(L"1500"),
+          "The tray menu should show the new active profile, its DPI values and the checked slot");
+    app.discard();
+    check(app.sector == 1 && app.matches_latest() && !app.dirty(),
+          "Discarding the old draft should load the current active profile");
+}
+
+/** 定时核对与用户输入和隐藏窗口重叠时，保留草稿并避免恢复到旧配置的 DPI。 */
+void check_profile_sync_during_preview() {
+    Backend backend;
+    Window app(nullptr, backend);
+    app.has_tray = true;
+    read(app, backend.saved);
+    auto finish = [&] { while (app.worker.joinable()) app.accept_result(); };
+
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    app.select_dpi(0, 850, true);
+    finish();
+    check(backend.previews == std::vector<std::uint16_t>{850} && app.dpi_text[0] == L"850" &&
+          app.draft->dpi.values[0] == 850 && app.dirty(),
+          "Editing DPI during a profile check should retain the edit and run the preview");
+
+    backend.press_profile_button(2);
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    app.minimize();
+    finish();
+    check(app.hidden && !app.live_preview && !app.after_preview && app.sector == 1 && app.dirty() &&
+          !app.matches_latest() && backend.sensor == 1600 && backend.previews.size() == 1,
+          "Hiding after an external profile switch should leave the new profile DPI intact");
 }
 
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
@@ -497,6 +613,10 @@ int main() {
         check_dpi_recovery(false);
         check_tray_profile_selection(false);
         check_tray_profile_selection(true);
+        check_mouse_profile_on_reopen();
+        check_mouse_profile_sync(WM_CONTEXTMENU);
+        check_mouse_profile_sync(WM_LBUTTONUP);
+        check_profile_sync_during_preview();
         check_native_controls();
         Backend backend;
         Window app(nullptr, backend);

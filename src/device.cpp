@@ -81,6 +81,40 @@ Bytes HidDevice::read_sector(std::uint16_t sector, std::uint16_t size) {
 Snapshot HidDevice::read() { return read_snapshot_impl(false); }
 Snapshot HidDevice::read_supported() { return read_snapshot_impl(true); }
 
+std::optional<Snapshot> HidDevice::read_profile_change(const Snapshot& previous) {
+    require(protocol_ != nullptr, "HID session is closed; reconnect first", Errc::disconnected);
+    auto& p = *protocol_;
+    const auto onboard = p.feature(0x8100);
+    require(onboard, "Onboard profile feature unavailable", Errc::unsupported);
+    const auto mode = p.call(onboard, 2).at(0);
+    if (mode != 1 && mode == previous.mode) return {};
+    const auto active_sector = p.call(onboard, 4).at(1);
+    const auto dpi_index = p.call(onboard, 11).at(0);
+    if (mode == previous.mode && active_sector == previous.active_sector && dpi_index == previous.dpi_index) return {};
+
+    if (mode == 1) {
+        std::vector<std::uint16_t> cached;
+        try { cached = enabled_profiles(previous); }
+        catch (const Error&) { /* 目录无法解析时，完整读回保留只读诊断信息。 */ }
+        if (std::find(cached.begin(), cached.end(), active_sector) == cached.end()) {
+            auto snapshot = read_supported();
+            require(same_device(previous.identity, snapshot.identity), "Device changed during profile read", Errc::conflict);
+            return snapshot;
+        }
+    }
+    require(same_device(previous.identity, read_identity(p, p.feature(3), previous.identity.name)),
+            "Device changed during profile read", Errc::conflict);
+    auto snapshot = previous;
+    snapshot.mode = mode;
+    snapshot.active_sector = active_sector;
+    snapshot.dpi_index = dpi_index;
+    const auto dpi = p.feature(0x2201);
+    snapshot.current_dpi = dpi ? be16(p.call(dpi, 2, std::array<std::uint8_t, 1>{0}), 1) : 0;
+    const auto rate = p.feature(0x8060);
+    snapshot.rate_ms = rate ? p.call(rate, 1).at(0) : 0;
+    return snapshot;
+}
+
 /** 0x1004 的能力位 1 表示设备提供准确到百分比的读数，状态 1、2 都表示正在充电。 */
 std::optional<BatteryStatus> HidDevice::read_battery() {
     require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);

@@ -56,6 +56,10 @@ public:
         return result;
     }
 
+    std::optional<Snapshot> read_profile_change(const ConnectedDevice& device) override {
+        return HidDevice(device.collection, device.index).read_profile_change(device.snapshot);
+    }
+
     /** 每次事务重新打开选定端点，交由配置服务复查设备、落盘备份并验证结果。 */
     SaveResult write(const WriteRequest& request) override {
         require(writes_enabled(), "This build disables device writes", Errc::unsupported);

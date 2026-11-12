@@ -964,7 +964,7 @@ void Window::render_status() {
     if (!message) return;
     auto text = status;
     status_warning = tone == Tone::warning;
-    if (!busy || preview_job) {
+    if (!busy || preview_job || checking_profile) {
         const auto validation = validation_issue();
         const auto restriction = access_issue();
         status_warning |= !validation.empty() || (!restriction.empty() && backend.writes_enabled());
@@ -998,8 +998,9 @@ void Window::render_status() {
 void Window::render() {
     if (!title) return;
     rendering = true;
+    const bool working = busy && !checking_profile;
     const auto issue = access_issue();
-    const bool local = !busy && draft && matches_latest();
+    const bool local = !working && draft && matches_latest();
     const bool editable = local && backend.writes_enabled();
     const bool editor = !showing_settings;
     const bool show_dpi = editor && page == Page::dpi, show_mapping = editor && page == Page::mapping,
@@ -1022,7 +1023,7 @@ void Window::render() {
             (live_preview ? L"预览 " : L"") + std::to_wstring(current) + L" DPI" : L"DPI 未报告";
         info = L"已连接   ·   " + profile + L"   ·   " + dpi_info + L"   ·   回报率 " +
                format_rate(live->rate_ms ? 1000u / live->rate_ms : 0);
-    } else info = busy ? L"正在读取连接状态" : base ? L"连接或运行状态待核实" : L"鼠标未连接";
+    } else info = working ? L"正在读取连接状态" : base ? L"连接或运行状态待核实" : L"鼠标未连接";
     put(summary, info);
     const auto charge = live ? devices.at(*selected).battery : std::nullopt;
     visibility(battery, charge.has_value());
@@ -1038,7 +1039,7 @@ void Window::render() {
     const bool choose_device = device_names.size() > 1;
     if (choose_device) combo(control(device_id), device_names, selected ? static_cast<int>(*selected) : -1);
     else {
-        const auto connection = live ? connection_name(live->connection) : busy ? L"正在读取…" :
+        const auto connection = live ? connection_name(live->connection) : working ? L"正在读取…" :
             base ? L"连接待核实" : L"无可用设备";
         put(device_value, connection);
     }
@@ -1066,9 +1067,9 @@ void Window::render() {
     }
     const auto selected_profile = std::find(profiles.begin(), profiles.end(), sector);
     combo(control(profile_id), profile_names, selected_profile == profiles.end() ? -1 : static_cast<int>(selected_profile - profiles.begin()));
-    enable(device_id, !busy && choose_device);
-    enable(profile_id, !busy && profile_names.size() > 1 && matches_latest());
-    enable(evidence_id, !busy && backend.writes_enabled());
+    enable(device_id, !working && choose_device);
+    enable(profile_id, !working && profile_names.size() > 1 && matches_latest());
+    enable(evidence_id, !working && backend.writes_enabled());
     put(control(evidence_id), evidence && issue.empty() ? L"更换验收文件夹" : L"选取验收文件夹");
     put(control(activate_id), draft && draft->activate_profile ? L"取消配置切换" : L"设为生效配置");
     enable(activate_id, editable && (base->snapshot.mode != 1 || sector != base->snapshot.active_sector));
@@ -1076,7 +1077,7 @@ void Window::render() {
     put(page_title, showing_settings ? L"应用设置" :
         show_dpi ? L"DPI 灵敏度" : show_mapping ? L"普通层按键映射" : L"回报率");
     if (!draft) {
-        put(page_hint, busy ? L"正在读取板载配置……" : !base ? L"连接或唤醒鼠标后，点击「重新读取」。" :
+        put(page_hint, working ? L"正在读取板载配置……" : !base ? L"连接或唤醒鼠标后，点击「重新读取」。" :
             L"读取有效的板载配置后，即可查看此页设置。");
     } else if (show_dpi) {
         std::wstring hint = live_preview && !unverified_preview ? L"下划线标出正在试用的档位。保存后应用选中的档位。" :
@@ -1139,7 +1140,7 @@ void Window::render() {
     for (unsigned i = 0; i < physical.size(); ++i) {
         const int id = diagram_first + static_cast<int>(i);
         show(id, diagram && view_for_slot(i) == mouse_view);
-        if (diagram) enable(id, !busy);
+        if (diagram) enable(id, !working);
     }
     for (auto child : {mapping_current, mapping_preview}) visibility(child, mapping);
     show(slot_id, mapping);
@@ -1151,7 +1152,7 @@ void Window::render() {
         std::vector<std::wstring> slot_names;
         for (unsigned i = 0; i < original.size(); ++i) slot_names.push_back(L"实体按键 · " + slot_name(*this, i));
         combo(control(slot_id), slot_names, static_cast<int>(slot));
-        enable(slot_id, !busy);
+        enable(slot_id, !working);
         const bool writable = editable && slot != 0 && evidence_matches() &&
             std::find(evidence->verified_buttons.begin(), evidence->verified_buttons.end(), slot) != evidence->verified_buttons.end();
         const auto change = draft->buttons.find(slot);
@@ -1211,10 +1212,10 @@ void Window::render() {
         enable(rate_first + i, editable && index < rates.size());
         if (index < rates.size()) put(control(rate_first + i), format_rate(rates[index]));
     }
-    const bool can_finish = (!busy || preview_job) && !after_preview;
+    const bool can_finish = (!working || preview_job) && !after_preview;
     enable(reload_id, can_finish);
     enable(discard_id, can_finish && (dirty() || live_preview || unverified_preview));
-    enable(restore_id, !busy && sector && (draft || damaged) && issue.empty());
+    enable(restore_id, !working && sector && (draft || damaged) && issue.empty());
     save_ready = can_finish && draft && base && backend.writes_enabled() && issue.empty() && validation_issue().empty();
     enable(save_id, save_ready && dirty());
     render_status();
@@ -1645,7 +1646,7 @@ HBITMAP Window::mouse_photo() {
 
 /** 使用和绘制相同的实物图坐标，窗口大小或 DPI 变化后热点仍贴在按键上。 */
 void Window::hit_mouse(HWND canvas, POINT point) {
-    if (busy || !known_diagram(*this)) return;
+    if ((busy && !checking_profile) || !known_diagram(*this)) return;
     RECT area{};
     BITMAP bitmap{};
     GetClientRect(canvas, &area);

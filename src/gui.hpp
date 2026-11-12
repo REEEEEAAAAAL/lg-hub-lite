@@ -12,6 +12,7 @@ inline constexpr auto instance_name = L"Local\\LGHubLite.Editor.Instance";
 inline constexpr auto ready_name = L"Local\\LGHubLite.Editor.Ready";
 inline constexpr auto open_message_name = L"LGHubLite.Editor.Open";
 inline constexpr UINT work_done = WM_APP + 1, tray_event = WM_APP + 2;
+inline constexpr UINT_PTR profile_timer = 1;
 
 enum Id {
     device_id = 100, profile_id, evidence_id, reload_id, save_id, restore_id, discard_id,
@@ -30,11 +31,13 @@ struct DpiPreview {
     std::optional<std::uint8_t> slot; // 空档位表示恢复预览前的运行 DPI。
 };
 struct DpiReadback { std::optional<std::uint16_t> value; };
+struct ProfileRead { std::size_t index; std::optional<Snapshot> snapshot; };
 struct RuntimeSelection {
     Snapshot snapshot;
     bool follow_active_profile;
 };
-using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, DpiReadback, RuntimeSelection, Failure>;
+using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, DpiReadback,
+                             ProfileRead, RuntimeSelection, Failure>;
 
 /**
  * UI 线程拥有窗口、当前快照和草稿。单个工作线程只处理操作请求，结束后通过消息交还结果。
@@ -49,6 +52,7 @@ struct Window {
     bool hidden = false, has_tray = false, modal = false;
     bool close_pending = false, close_after_save = false, refresh_pending = false;
     bool busy = false, writing = false, fresh = false, conflicting = false;
+    bool checking_profile = false;
     CloseAction close_action = CloseAction::ask;
     bool showing_settings = false;
     std::optional<bool> startup_enabled;
@@ -102,6 +106,7 @@ struct Window {
     bool unverified_preview = false;
     std::optional<std::uint16_t> profile_change_target;
     std::optional<POINT> pending_tray_menu;
+    bool ignore_tray_left_up = false;
     std::function<void()> after_preview;
     bool preview_blocked = false;
     bool rendering = false;
@@ -135,7 +140,7 @@ struct Window {
     void select_mapping(unsigned index);
     COLORREF dpi_tint(unsigned index) const;
     void run_preview(DpiPreview);
-    /** 先结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后该操作。 */
+    /** 等待运行配置核对并结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后。 */
     bool stop_preview(std::function<void()> next);
     int scale(int logical) const { return MulDiv(logical, static_cast<int>(dpi), 96); }
     static constexpr int control_height = 36, min_client_width = 680, min_client_height = 604;
@@ -143,7 +148,11 @@ struct Window {
 
     void start(std::function<Outcome()> job, bool write = false);
     void read();
+    /** 使用当前端点核对生效配置。完整读取仍由重新读取和窗口恢复负责。 */
+    void check_profile();
     void accept_result();
+    /** 处理工作线程占用设备时排队的退出、托盘菜单和重新读取。 */
+    void finish_pending(bool allow_close, bool refresh_menu);
     void choose_evidence();
     void save(bool exit = false);
     void restore();
@@ -167,7 +176,8 @@ struct Window {
     /** 保留草稿并恢复预览前的 DPI。仅托盘模式需要先确认通知区入口可用。 */
     void minimize(bool keep_taskbar = false);
     void open();
-    void tray_menu(POINT point, bool refresh_if_stale = true);
+    HMENU create_tray_menu() const;
+    void tray_menu(POINT point, bool refresh = true);
     void switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot);
     int ask(std::wstring_view title, std::wstring_view description,
             const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id);

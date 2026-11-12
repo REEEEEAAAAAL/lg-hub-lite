@@ -103,6 +103,10 @@ std::optional<std::size_t> find_device(const std::vector<ConnectedDevice>& devic
     return alternative;
 }
 
+bool active_profile_changed(const Snapshot& previous, const Snapshot& current) {
+    return current.mode == 1 && (previous.mode != 1 || previous.active_sector != current.active_sector);
+}
+
 std::wstring failure_text(const Failure& failure) {
     if (failure.message.find(L"G HUB") != std::wstring::npos || failure.message.find(L"Conflicting application") != std::wstring::npos)
         return L"请关闭 G HUB / OMM 后重新读取。";
@@ -368,7 +372,7 @@ void Window::start(std::function<Outcome()> job, bool write) {
         busy = writing = close_after_save = false;
         status_text(L"无法启动操作。 " + widen(e.what()), Tone::warning);
     }
-    render();
+    if (!checking_profile) render();
 }
 
 /** 显式读取时重新枚举端点。正在运行的事务结束后再处理恢复窗口发出的读取请求。 */
@@ -389,8 +393,17 @@ void Window::read() {
     });
 }
 
+void Window::check_profile() {
+    if (busy || modal || !fresh || !selected) return;
+    checking_profile = true;
+    start([this, index = *selected, device = devices.at(*selected)] {
+        return ProfileRead{index, backend.read_profile_change(device)};
+    });
+    if (!busy) checking_profile = false;
+}
+
 bool Window::can_edit_dpi() const {
-    return (!busy || preview_job) && !after_preview && draft && matches_latest() && backend.writes_enabled() &&
+    return (!busy || preview_job || checking_profile) && !after_preview && draft && matches_latest() && backend.writes_enabled() &&
            !base->snapshot.caps.dpi_values.empty();
 }
 
@@ -420,7 +433,7 @@ void Window::select_dpi(unsigned index, std::uint16_t value, bool update_text) {
         ? std::nullopt : std::optional(slot);
     if (!preview_blocked && access_issue().empty() && supports_dpi(snapshot.caps, snapshot.current_dpi)) {
         const DpiPreview target{value, slot};
-        if (preview_job) queued_preview = target;
+        if (preview_job || checking_profile) queued_preview = target;
         else if (live_preview ? live_preview->value != value || live_preview->slot != slot :
                                 value != snapshot.current_dpi || snapshot.dpi_index != slot || snapshot.active_sector != sector)
             run_preview(target);
@@ -444,6 +457,11 @@ void Window::run_preview(DpiPreview target) {
 bool Window::stop_preview(std::function<void()> next) {
     if (after_preview) return true;
     queued_preview.reset();
+    // 定时核对与 DPI 恢复共用一个设备会话，先接收核对结果再决定是否仍需恢复旧 DPI。
+    if (checking_profile) {
+        after_preview = std::move(next);
+        return true;
+    }
     if (!preview_job && !unverified_preview && (!live_preview || live_preview->value == base->snapshot.current_dpi)) {
         live_preview.reset();
         return false;
@@ -463,6 +481,7 @@ void Window::accept_result() {
     if (!worker.joinable()) return;
     worker.join();
     const bool was_write = writing;
+    const bool was_checking_profile = std::exchange(checking_profile, false);
     busy = writing = false;
     const bool connection_stable = job_epoch == connection_epoch;
     if (auto target = std::exchange(preview_job, {})) {
@@ -503,10 +522,12 @@ void Window::accept_result() {
                    pending && connection_stable && fresh && (pending->value != target->value || pending->slot != target->slot)) {
             run_preview(*pending);
         } else render();
+        if (!busy && IsWindow(hwnd)) finish_pending(true, true);
         return;
     }
     const auto profile_target = std::exchange(profile_change_target, {});
     bool saved = false;
+    bool redraw = !was_checking_profile;
     if (auto* readback = std::get_if<ReadOutcome>(&outcome)) {
         const auto prior = base;
         const auto prior_sector = sector;
@@ -519,7 +540,8 @@ void Window::accept_result() {
         auto index = prior ? find_device(devices, *prior) : std::nullopt;
         if (!keep && !index && !devices.empty()) index = 0;
         selected = index;
-        if (!keep) adopt(index, prior_sector);
+        const bool follow = prior && index && active_profile_changed(prior->snapshot, devices.at(*index).snapshot);
+        if (!keep) adopt(index, follow ? 0 : prior_sector);
         else if (matches_latest()) base = devices.at(*selected);
         if (!connection_stable) status_text(L"读取过程中连接发生变化。请重新读取。", Tone::warning);
         else if (!index) status_text(readback->scan.note.empty() ? L"草稿对应的鼠标当前未连接。" : std::move(readback->scan.note), Tone::warning);
@@ -527,6 +549,24 @@ void Window::accept_result() {
         else if (damaged) status_text(L"配置 " + std::to_wstring(*damaged) + L" 校验失败。可从同一设备的有效备份恢复该配置。", Tone::warning);
         else if (!draft) status_text(L"板载配置无法解析。当前仅显示可读取的设备状态。", Tone::warning);
         else status_text(keep ? L"已核对设备，继续编辑原草稿。" : L"已读取设备配置。", Tone::ok);
+    } else if (auto* profile = std::get_if<ProfileRead>(&outcome)) {
+        if (connection_stable && selected == profile->index && profile->snapshot) {
+            redraw = true;
+            auto& live = devices.at(*selected).snapshot;
+            const bool follow = active_profile_changed(live, *profile->snapshot);
+            // 固件切换配置或 DPI 档位后，恢复旧预览值会覆盖鼠标刚选中的运行 DPI。
+            if (live.mode != profile->snapshot->mode || follow || live.dpi_index != profile->snapshot->dpi_index) {
+                live_preview.reset();
+                unverified_preview = preview_blocked = false;
+            }
+            live = std::move(*profile->snapshot);
+            const bool keep = dirty();
+            if (!keep) adopt(selected, follow ? 0 : sector);
+            else if (matches_latest()) base = devices.at(*selected);
+            const bool stale_draft = keep && !matches_latest();
+            status_text(stale_draft ? L"鼠标运行设置已变化，草稿仍保留。" : L"已同步鼠标运行设置。",
+                        stale_draft ? Tone::warning : Tone::ok);
+        }
     } else if (auto* imported = std::get_if<ImportedEvidence>(&outcome)) {
         evidence = std::move(imported->evidence);
         evidence_path = std::move(imported->path);
@@ -575,23 +615,42 @@ void Window::accept_result() {
                          L"状态待核实。请重新读取，可在核实后选择恢复备份。") + backup, Tone::warning);
             break;
         }
-    } else if (auto* failure = std::get_if<Failure>(&outcome)) {
+    } else if (auto* failure = std::get_if<Failure>(&outcome);
+               failure && (!was_checking_profile || pending_tray_menu)) {
+        // 定时检查遇到休眠可在下次重试。用户打开菜单时须标明读数未核实并禁用切换。
+        redraw = true;
+        if (was_checking_profile) fresh = false;
         if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
             failure->code == Errc::timeout || failure->code == Errc::io ||
             (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
         status_text((was_write ? L"操作失败。 " : L"无法完成操作。 ") + failure_text(*failure), Tone::warning);
     }
     outcome = std::monostate{};
-    render();
+    if (redraw) render();
     const bool exit_saved = std::exchange(close_after_save, false) && saved;
     if (exit_saved) { DestroyWindow(hwnd); return; }
+    if (was_checking_profile) {
+        if (auto next = std::exchange(after_preview, {})) {
+            if (!stop_preview(next)) { render(); next(); }
+            if (!IsWindow(hwnd) || busy) return;
+        }
+    }
+    finish_pending(!was_write || saved, false);
+    if (was_checking_profile) {
+        if (auto pending = std::exchange(queued_preview, {});
+            pending && !busy && !hidden && (!hwnd || IsWindow(hwnd)) &&
+            !preview_blocked && matches_latest() && access_issue().empty()) run_preview(*pending);
+    }
+}
+
+void Window::finish_pending(bool allow_close, bool refresh_menu) {
     if (std::exchange(close_pending, false)) {
         // 写入失败时保留结果和草稿，下一次关闭由用户重新决定。
-        if (!was_write || saved) request_close();
+        if (allow_close) request_close();
         if (!IsWindow(hwnd) || busy) return;
     }
     if (auto point = std::exchange(pending_tray_menu, {})) {
-        tray_menu(*point, false);
+        tray_menu(*point, refresh_menu);
         if (!IsWindow(hwnd) || busy) return;
     }
     if (std::exchange(refresh_pending, false) && !hidden) read();
@@ -650,6 +709,10 @@ std::optional<std::uint16_t> Window::unused_profile() const {
 
 /** 确认后立即提交目录变更。先结束预览，成功读回后才改用新配置并清除旧草稿。 */
 void Window::change_profile(bool add) {
+    if (checking_profile) {
+        stop_preview([this, add, target = sector] { if (sector == target) change_profile(add); });
+        return;
+    }
     if (busy || !draft || !access_issue().empty()) return;
     const auto target = add ? unused_profile() : profiles.size() > 1 ? std::optional(sector) : std::nullopt;
     if (!target) return;
@@ -703,7 +766,7 @@ void Window::choose_evidence() {
  * 退出时保存也走同一事务，只有已验证的成功结果才触发关闭。
  */
 void Window::save(bool exit) {
-    if (busy && !preview_job) return;
+    if (busy && !preview_job && !checking_profile) return;
     const auto issue = access_issue();
     const auto validation = validation_issue();
     if (!base || !draft || !dirty() || !issue.empty() || !validation.empty()) return;
@@ -729,6 +792,10 @@ void Window::save(bool exit) {
  * 设备归属和 CRC，并对当前原始字节做备份。失败或结果待核实时保留草稿与当前视图。
  */
 void Window::restore() {
+    if (checking_profile) {
+        stop_preview([this, target = sector] { if (sector == target) restore(); });
+        return;
+    }
     if (busy || !base || !sector || !access_issue().empty() || (!draft && !damaged)) return;
     if (stop_preview([this] { restore(); })) return;
     std::filesystem::path path;
@@ -760,7 +827,8 @@ void Window::restore() {
 void Window::discard() {
     if (!dirty() && !unverified_preview && !live_preview && !preview_job) return;
     if (stop_preview([this] { discard(); })) return;
-    adopt(selected ? selected : devices.empty() ? std::nullopt : std::optional<std::size_t>(0), sector);
+    const bool follow = fresh && base && selected && active_profile_changed(base->snapshot, devices.at(*selected).snapshot);
+    adopt(selected ? selected : devices.empty() ? std::nullopt : std::optional<std::size_t>(0), follow ? 0 : sector);
     status_text(L"已放弃本地草稿。");
     render();
     if (!fresh) read();
@@ -908,49 +976,71 @@ void Window::open() {
     if (restoring) read();
 }
 
-/**
- * 档位取鼠标当前板载配置的已保存值。缓存失效时按需读取，切换命令执行前再核对设备。
- * 菜单交互由 Explorer 回调触发，窗口和托盘空闲期间都不轮询。
- */
-void Window::tray_menu(POINT point, bool refresh_if_stale) {
-    if (modal || pending_tray_menu) return;
-    if (refresh_if_stale && !busy && !fresh) {
-        pending_tray_menu = point;
-        read();
-        if (busy) return;
-        pending_tray_menu.reset();
-    }
+namespace {
+constexpr UINT open_item = 1, exit_item = 2, dpi_first = 10, profile_first = 20;
+constexpr UINT profile_check_interval = 2000;
+}
+
+/** 菜单显示设备最新读回的配置，编辑基准可能仍属于有未保存修改的旧配置。 */
+HMENU Window::create_tray_menu() const {
     const auto can_switch = !busy && base && !damaged && access_issue().empty();
-    const std::uint16_t active = base && base->snapshot.mode == 1 ? base->snapshot.active_sector : 0;
+    const auto* live = fresh && selected ? &devices.at(*selected).snapshot : nullptr;
+    const std::uint16_t active = live && live->mode == 1 ? live->active_sector : 0;
+    std::vector<std::uint16_t> available;
     std::optional<ProfileSettings> settings;
-    if (!damaged && active && std::find(profiles.begin(), profiles.end(), active) != profiles.end())
-        settings = profile_settings(base->snapshot, active);
+    if (live) {
+        try {
+            validate_snapshot(*live);
+            available = enabled_profiles(*live);
+            if (std::find(available.begin(), available.end(), active) != available.end())
+                settings = profile_settings(*live, active);
+        } catch (const Error&) {
+            // 无法解析的板载数据没有可供菜单切换的档位。
+        }
+    }
     HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    constexpr UINT open_item = 1, exit_item = 2, dpi_first = 10, profile_first = 20;
+    if (!menu) return nullptr;
     AppendMenuW(menu, MF_STRING, open_item, L"打开主界面");
     for (std::uint8_t i = 0; i < dpi_text.size(); ++i) {
         const auto value = settings ? settings->dpi.values[i] : 0;
         const auto label = L"第" + std::to_wstring(i + 1) + L"档 • " + (value ? std::to_wstring(value) : L"—");
         const UINT flags = (can_switch && value ? MF_ENABLED : MF_GRAYED) |
-            (settings && base->snapshot.dpi_index == i ? MF_CHECKED : MF_UNCHECKED);
+            (settings && live->dpi_index == i ? MF_CHECKED : MF_UNCHECKED);
         AppendMenuW(menu, MF_STRING | flags, dpi_first + i, label.c_str());
     }
     if (const auto submenu = CreatePopupMenu()) {
-        for (const auto profile : profiles) {
+        for (const auto profile : available) {
             const auto label = L"配置 " + std::to_wstring(profile);
             AppendMenuW(submenu, MF_STRING | (can_switch ? MF_ENABLED : MF_GRAYED) |
                         (active == profile ? MF_CHECKED : MF_UNCHECKED), profile_first + profile, label.c_str());
         }
-        if (profiles.empty()) AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, L"暂无可用配置");
+        if (available.empty()) AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, L"暂无可用配置");
         if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu), L"切换配置")) DestroyMenu(submenu);
     }
     AppendMenuW(menu, MF_STRING, exit_item, L"退出软件");
     SetMenuDefaultItem(menu, open_item, FALSE);
+    return menu;
+}
+
+/** 打开菜单时按需核对设备。后台没有持续读取，菜单等待本次核对完成再显示。 */
+void Window::tray_menu(POINT point, bool refresh) {
+    if (modal || pending_tray_menu) return;
+    if (refresh && (!busy || checking_profile)) {
+        pending_tray_menu = point;
+        if (!fresh || !selected) read();
+        else check_profile();
+        if (busy) return;
+        pending_tray_menu.reset();
+    }
+    const auto menu = create_tray_menu();
+    if (!menu) return;
+    const std::uint16_t active = fresh && selected ? devices.at(*selected).snapshot.active_sector : 0;
     SetForegroundWindow(hwnd);
     if (point.x == -1 && point.y == -1) GetCursorPos(&point);
+    modal = true;
     const auto command = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                                             point.x, point.y, hwnd, nullptr));
+    modal = false;
     DestroyMenu(menu);
     PostMessageW(hwnd, WM_NULL, 0, 0);
     if (command == open_item) open();
@@ -1014,7 +1104,7 @@ void Window::update_scrollbars() {
 
 /**
  * 设备和电源事件只让缓存失效，并用连接代数识别跨拔插返回的旧结果。
- * HID 读取由用户操作或窗口恢复触发，其他消息仅更新窗口、托盘或控件状态。
+ * 仅在主窗口可见且未最小化时定时检查生效槽位，隐藏后由托盘交互触发读取。
  */
 LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
     if (message_id == open_message) { open(); return 0; }
@@ -1050,6 +1140,16 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
     case WM_POWERBROADCAST:
         if (w == PBT_APMRESUMEAUTOMATIC) connection_changed();
         return TRUE;
+    case WM_SHOWWINDOW:
+        if (w) SetTimer(hwnd, profile_timer, profile_check_interval, nullptr);
+        else KillTimer(hwnd, profile_timer);
+        break;
+    case WM_TIMER:
+        if (w == profile_timer) {
+            if (!hidden && !IsIconic(hwnd) && dragging < 0) check_profile();
+            return 0;
+        }
+        break;
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
         theme();
@@ -1146,13 +1246,34 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         input(LOWORD(w), HIWORD(w));
         return 0;
     case work_done: accept_result(); return 0;
-    case tray_event:
-        if (LOWORD(l) == WM_LBUTTONDBLCLK || LOWORD(l) == NIN_KEYSELECT) open();
-        else if (LOWORD(l) == WM_CONTEXTMENU) tray_menu({GET_X_LPARAM(w), GET_Y_LPARAM(w)});
+    case tray_event: {
+        if (modal) return 0;
+        const POINT point{GET_X_LPARAM(w), GET_Y_LPARAM(w)};
+        switch (LOWORD(l)) {
+        case WM_LBUTTONDOWN:
+            ignore_tray_left_up = false;
+            break;
+        case WM_LBUTTONUP:
+            if (std::exchange(ignore_tray_left_up, false)) break;
+            [[fallthrough]];
+        case WM_CONTEXTMENU:
+            tray_menu(point);
+            break;
+        case WM_LBUTTONDBLCLK:
+            ignore_tray_left_up = true;
+            [[fallthrough]];
+        case NIN_KEYSELECT:
+            // 如果菜单还在等待读回，打开主界面后就不再弹出菜单。
+            pending_tray_menu.reset();
+            open();
+            break;
+        }
         return 0;
+    }
     case WM_CLOSE: close_window(); return 0;
     case WM_QUERYENDSESSION: return writing ? FALSE : TRUE;
     case WM_DESTROY:
+        KillTimer(hwnd, profile_timer);
         if (device_notice) UnregisterDeviceNotification(device_notice);
         remove_tray();
         PostQuitMessage(0);
