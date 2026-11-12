@@ -16,7 +16,7 @@ inline constexpr UINT work_done = WM_APP + 1, tray_event = WM_APP + 2;
 enum Id {
     device_id = 100, profile_id, evidence_id, reload_id, save_id, restore_id, discard_id,
     dpi_tab, mapping_tab, rate_tab, default_id, shift_id, activate_id, slot_id, action_id,
-    top_view_id, side_view_id,
+    top_view_id, side_view_id, settings_id, settings_back_id, close_action_id, startup_id,
     dpi_value_first = 130, dpi_enable_first = 140, diagram_first = 150, modifier_first = 170, rate_first = 190
 };
 enum class Page { dpi, mapping, rate };
@@ -50,6 +50,9 @@ struct Window {
     bool close_pending = false, close_after_save = false, refresh_pending = false;
     bool busy = false, writing = false, fresh = false, conflicting = false;
     CloseAction close_action = CloseAction::ask;
+    bool showing_settings = false;
+    std::optional<bool> startup_enabled;
+    std::wstring settings_error;
     unsigned connection_epoch = 0, job_epoch = 0;
     std::thread worker;
     Outcome outcome;
@@ -79,7 +82,7 @@ struct Window {
     std::array<HWND, 220> controls{};
     HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, device_value{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
-         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{};
+         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{};
     std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};
     std::vector<HWND> fonts;
     HFONT normal_font{}, small_font{}, title_font{}, heading_font{}, strong_font{};
@@ -118,7 +121,8 @@ struct Window {
     void render_status();
     void paint_marker_track(HWND, HDC);
     void paint_battery(HWND, HDC) const;
-    void paint_close_checkbox(HWND, HDC, const Palette&) const;
+    /** 使用所属面板的配色。palette 必须在复选框销毁前保持有效。 */
+    void style_checkbox(HWND checkbox, const Palette& palette);
     void paint_mouse(HWND, HDC);
     void hit_mouse(HWND, POINT);
     HBITMAP mouse_photo();
@@ -160,7 +164,8 @@ struct Window {
     std::wstring validation_issue() const;
     bool add_tray();
     void remove_tray();
-    void minimize();
+    /** 保留草稿并恢复预览前的 DPI。仅托盘模式需要先确认通知区入口可用。 */
+    void minimize(bool keep_taskbar = false);
     void open();
     void tray_menu(POINT point, bool refresh_if_stale = true);
     void switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot);

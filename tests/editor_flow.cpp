@@ -60,6 +60,9 @@ struct Backend final : EditorBackend {
     std::optional<WriteRequest> last_write;
     std::optional<std::uint16_t> lose_preview_reply;
     bool fail_next_restore = false;
+    bool fail_settings_write = false;
+    CloseAction saved_close = CloseAction::ask;
+    std::optional<bool> saved_startup = false;
     Scan scan() override {
         auto current = saved;
         current.current_dpi = sensor;
@@ -102,8 +105,18 @@ struct Backend final : EditorBackend {
     Evidence load_evidence(const std::filesystem::path&) override { return proof(sample()); }
     std::filesystem::path evidence_location() override { return {}; }
     bool remember_evidence(const std::filesystem::path&) override { return true; }
-    CloseAction close_preference() override { return CloseAction::ask; }
-    bool remember_close(CloseAction) override { return true; }
+    CloseAction close_preference() override { return saved_close; }
+    bool remember_close(CloseAction action) override {
+        if (fail_settings_write) return false;
+        saved_close = action;
+        return true;
+    }
+    std::optional<bool> startup_enabled() override { return saved_startup; }
+    bool set_startup(bool enabled) override {
+        if (fail_settings_write) return false;
+        saved_startup = enabled;
+        return true;
+    }
     bool writes_enabled() const override { return true; }
 };
 
@@ -236,6 +249,7 @@ void check_tray_profile_selection(bool reopen_while_switching) {
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
     switch (message) {
     case WM_COMMAND:
+    case WM_CLOSE:
     case WM_DRAWITEM:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
@@ -413,6 +427,65 @@ void check_native_controls() {
     complete(app, ReadOutcome{Scan{{target(sample()), target(other)}, false, {}}, proof(sample()), {}});
     check(shown(app.control(device_id)) && !shown(app.device_value) &&
           SendMessageW(app.control(device_id), CB_GETCOUNT, 0, 0) == 2, "The selector should appear for multiple devices");
+
+    const auto gear = app.control(settings_id), close = app.control(close_action_id), startup = app.control(startup_id);
+    const auto battery = bounds(app.battery_icon);
+    const auto gear_rect = bounds(gear);
+    check(shown(gear) && hit_center(gear) == gear && gear_rect.top >= battery.bottom - app.scale(1) &&
+          std::abs((gear_rect.left + gear_rect.right) - (battery.left + battery.right)) <= app.scale(1),
+          "Settings should be reachable directly below the battery");
+    app.draft->rate_hz = 500;
+    SendMessageW(gear, BM_CLICK, 0, 0);
+    check(app.showing_settings && shown(close) && shown(startup) && !shown(app.control(save_id)) &&
+          !shown(app.control(rate_first)) && app.dirty(), "Opening settings should preserve the mouse draft");
+    check(!shown(app.settings_notice), "Settings should leave no space for an empty warning");
+
+    // 原生列表的确认通知与鼠标选择走同一持久化入口。
+    const auto choose_close = [&](int index) {
+        SendMessageW(close, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+        SendMessageW(app.hwnd, WM_COMMAND, MAKEWPARAM(close_action_id, CBN_SELENDOK), reinterpret_cast<LPARAM>(close));
+    };
+    check(SendMessageW(close, CB_GETCURSEL, 0, 0) == 0, "Unconfigured closing mode should show Ask every time");
+    choose_close(3);
+    check(backend.saved_close == CloseAction::taskbar_and_tray && app.close_action == backend.saved_close,
+          "Closing mode should persist as soon as a choice is confirmed");
+    SendMessageW(startup, BM_CLICK, 0, 0);
+    check(backend.saved_startup == true && SendMessageW(startup, BM_GETCHECK, 0, 0) == BST_CHECKED,
+          "Startup checkbox should register the preference");
+    backend.fail_settings_write = true;
+    choose_close(2);
+    check(backend.saved_close == app.close_action && SendMessageW(close, CB_GETCURSEL, 0, 0) == 3 &&
+          !app.settings_error.empty(), "Failed close preference writes should restore the previous choice");
+    SendMessageW(startup, BM_CLICK, 0, 0);
+    check(backend.saved_startup == true && SendMessageW(startup, BM_GETCHECK, 0, 0) == BST_CHECKED &&
+          !app.settings_error.empty() && shown(app.settings_notice), "Failed startup writes should show a warning and restore the checkbox");
+    backend.fail_settings_write = false;
+    SendMessageW(startup, BM_CLICK, 0, 0);
+    check(backend.saved_startup == false && app.settings_error.empty() && !shown(app.settings_notice),
+          "A successful retry should clear and hide the startup warning");
+    SendMessageW(app.control(settings_back_id), BM_CLICK, 0, 0);
+    check(!app.showing_settings && app.page == Page::rate && shown(app.control(save_id)) && app.dirty(),
+          "Returning from settings should restore the editor tab and preserve the mouse draft");
+
+    app.has_tray = true;
+    SendMessageW(app.hwnd, WM_CLOSE, 0, 0);
+    check(!app.hidden && IsWindowVisible(app.hwnd) && IsIconic(app.hwnd) && app.has_tray && app.dirty(),
+          "Taskbar and tray close should leave a native minimized window and preserve the draft");
+    app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+    while (app.worker.joinable()) app.accept_result();
+    check(!IsIconic(app.hwnd) && app.dirty(), "Tray should restore the taskbar-minimized window");
+    app.close_action = CloseAction::tray;
+    SendMessageW(app.hwnd, WM_CLOSE, 0, 0);
+    check(app.hidden && !IsWindowVisible(app.hwnd) && app.has_tray && app.dirty(),
+          "Tray-only close should hide the native window and preserve the draft");
+    app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+    while (app.worker.joinable()) app.accept_result();
+    app.discard();
+    check(!app.dirty(), "Discard should clear the fixture draft before testing exit");
+    app.close_action = CloseAction::exit;
+    SendMessageW(app.hwnd, WM_CLOSE, 0, 0);
+    check(!IsWindow(app.hwnd), "Exit mode should destroy a clean editor window");
+
 }
 }
 

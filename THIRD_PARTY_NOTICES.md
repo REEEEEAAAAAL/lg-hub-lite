@@ -15,7 +15,7 @@ does not include the libratbag runtime or its macro implementation.
 Device-information fields were also checked against Logitech's public HID++
 0x0003 v1 specification (notably the active-link PID in firmware reply bytes
 9–10): https://lekensteyn.nl/files/logitech/x0003_deviceinfo.html .
-The complete transport-specific data remains in local raw captures.
+Raw device captures are kept locally and excluded from the source and portable distributions.
 
 Read-only 0x8110 metadata and event framing were cross-checked against the
 original protocol observation in libratbag issue

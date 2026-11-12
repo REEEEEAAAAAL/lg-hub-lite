@@ -10,7 +10,9 @@ struct ConnectedDevice {
     Snapshot snapshot;
     std::optional<BatteryStatus> battery{};
 };
-enum class CloseAction : DWORD { ask, exit, tray };
+// 保留注册表中已保存的退出和托盘选项数值。
+enum class CloseAction : DWORD { ask = 0, exit = 1, tray = 2, taskbar_and_tray = 3 };
+inline constexpr std::wstring_view startup_argument = L"--startup";
 struct Scan {
     std::vector<ConnectedDevice> devices;
     bool conflicting_tools = false;
@@ -44,11 +46,14 @@ struct EditorBackend {
     virtual bool remember_evidence(const std::filesystem::path&) = 0;
     virtual CloseAction close_preference() = 0;
     virtual bool remember_close(CloseAction) = 0;
+    /** 空值表示当前用户的启动项无法读取。 */
+    virtual std::optional<bool> startup_enabled() = 0;
+    virtual bool set_startup(bool enabled) = 0;
     virtual bool writes_enabled() const = 0;
 };
 
 std::unique_ptr<EditorBackend> make_live_backend();
 /** 启动窗口消息循环，或向当前桌面上已经运行的实例发出打开请求。 */
-int run_editor(HINSTANCE, EditorBackend&);
+int run_editor(HINSTANCE, EditorBackend&, bool startup);
 std::wstring widen(std::string_view text);
 }

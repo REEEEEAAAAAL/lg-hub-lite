@@ -148,29 +148,13 @@ struct CloseChoice {
     bool remember = false;
 };
 
-/** 仅替换复选框绘制，选中状态、点击、键盘和辅助功能仍由原生 Button 维护。 */
-LRESULT CALLBACK close_checkbox_proc(HWND control, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
-    if (message == WM_PAINT) {
-        PAINTSTRUCT paint{};
-        const auto dc = BeginPaint(control, &paint);
-        const auto& choice = *reinterpret_cast<const CloseChoice*>(context);
-        choice.app.paint_close_checkbox(control, dc, choice.appearance.palette);
-        EndPaint(control, &paint);
-        return 0;
-    }
-    if (message == WM_ERASEBKGND) return 1;
-    const auto result = DefSubclassProc(control, message, w, l);
-    if (message == BM_SETCHECK || message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_UPDATEUISTATE)
-        InvalidateRect(control, nullptr, FALSE);
-    return result;
-}
-
 /** 关闭窗口沿用主界面的主题和按钮绘制。只有确认退出或隐藏时才读取复选框。 */
 INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_INITDIALOG) {
         SetWindowLongPtrW(dialog, DWLP_USER, l);
-        reinterpret_cast<const CloseChoice*>(l)->appearance.apply(dialog);
-        SetWindowSubclass(GetDlgItem(dialog, chx1), close_checkbox_proc, 1, static_cast<DWORD_PTR>(l));
+        auto& choice = *reinterpret_cast<CloseChoice*>(l);
+        choice.appearance.apply(dialog);
+        choice.app.style_checkbox(GetDlgItem(dialog, chx1), choice.appearance.palette);
         return TRUE;
     }
     auto* choice = reinterpret_cast<CloseChoice*>(GetWindowLongPtrW(dialog, DWLP_USER));
@@ -811,7 +795,7 @@ void Window::request_close() {
         return;
     }
     // 从托盘取消退出后也应回到可操作窗口；真正恢复窗口时再核对设备。
-    if (hidden && dirty()) {
+    if ((hidden || IsIconic(hwnd)) && dirty()) {
         open();
         if (busy) { close_pending = true; return; }
     }
@@ -819,7 +803,7 @@ void Window::request_close() {
         !stop_preview([this] { DestroyWindow(hwnd); })) DestroyWindow(hwnd);
 }
 
-/** 关闭按钮可记住退出或隐藏偏好。托盘菜单里的退出始终直接走原有的草稿确认。 */
+/** 关闭按钮应用用户偏好。每次询问时沿用原有两项选择，托盘退出始终走草稿确认。 */
 void Window::close_window() {
     if (modal || after_preview) return;
     auto action = close_action;
@@ -837,8 +821,8 @@ void Window::close_window() {
             if (!backend.remember_close(action)) status_text(L"关闭偏好仅在本次运行有效。", Tone::warning);
         }
     }
-    if (action == CloseAction::tray) minimize();
-    else request_close();
+    if (action == CloseAction::exit) request_close();
+    else minimize(action == CloseAction::taskbar_and_tray);
 }
 
 /** 配置确认窗口使用显式动作按钮。模态期间仍处理连接变化，但屏蔽主窗口的编辑命令。 */
@@ -898,17 +882,14 @@ void Window::remove_tray() {
  * 先建立通知区入口，再隐藏窗口，避免 Explorer 暂不可用时无法找回应用。
  * 隐藏后保留最近读回和草稿，释放实物图。托盘切换在执行前重新核对设备。
  */
-void Window::minimize() {
+void Window::minimize(bool keep_taskbar) {
     if (modal || hidden) return;
-    if (stop_preview([this] { minimize(); })) return;
-    if (!has_tray && !add_tray()) {
-        status_text(L"通知区域暂不可用，窗口仍可从任务栏打开。", Tone::warning);
-        ShowWindow(hwnd, SW_MINIMIZE);
-        return;
-    }
-    hidden = true;
-    ShowWindow(hwnd, SW_HIDE);
-    // 托盘不需要两张实物图，重新打开按键页时再加载位图。
+    if (stop_preview([this, keep_taskbar] { minimize(keep_taskbar); })) return;
+    const bool tray_available = has_tray || add_tray();
+    if (!tray_available) status_text(L"通知区域暂不可用，窗口仍可从任务栏打开。", Tone::warning);
+    hidden = tray_available && !keep_taskbar;
+    ShowWindow(hwnd, hidden ? SW_HIDE : SW_SHOWMINNOACTIVE);
+    // 后台无需保留实物图，重新打开按键页时再加载位图。
     for (auto& photo : photos) {
         if (photo) DeleteObject(photo);
         photo = nullptr;
@@ -1135,7 +1116,8 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         const auto label = std::find(dpi_labels.begin(), dpi_labels.end(), child);
         const auto state = std::find(dpi_states.begin(), dpi_states.end(), child);
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
-            child == mapping_preview || child == rate_current || child == modifier_label || label != dpi_labels.end() || state != dpi_states.end();
+            child == mapping_preview || child == rate_current || child == modifier_label ||
+            child == close_label || child == settings_notice || label != dpi_labels.end() || state != dpi_states.end();
         const auto id = GetDlgCtrlID(child);
         const bool dpi_input = id >= dpi_value_first && id < dpi_value_first + 5;
         const bool read_only = dpi_input && (!IsWindowEnabled(child) || (GetWindowLongPtrW(child, GWL_STYLE) & ES_READONLY));
@@ -1146,6 +1128,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         } else if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
         else if (id >= dpi_value_first && id < dpi_value_first + 5) text_color = dpi_tint(static_cast<unsigned>(id - dpi_value_first));
         else if (child == this->message) text_color = status_warning ? color.warning : tone == Tone::ok ? color.ok : color.secondary;
+        else if (child == settings_notice) text_color = color.warning;
         else if (child == summary || child == page_hint || child == device_label || child == profile_label) text_color = color.secondary;
         SetTextColor(dc, text_color);
         SetBkColor(dc, read_only ? color.read_only : field ? color.field : panel ? color.panel : color.bg);
@@ -1180,9 +1163,10 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
 
 /**
  * 进程互斥量保证每个会话只有一个图形实例，就绪事件覆盖同时启动时窗口尚未创建的间隙。
- * 第二实例只发送打开请求。主实例用阻塞消息循环等待系统通知和用户操作，托盘也沿用该循环。
+ * 手动启动的第二实例只发送打开请求，登录启动的第二实例直接退出。
+ * 后台启动延后 HID 读取，直到用户打开窗口或托盘菜单。
  */
-int run_editor(HINSTANCE instance, EditorBackend& backend) {
+int run_editor(HINSTANCE instance, EditorBackend& backend, bool startup) {
     const auto open_message = RegisterWindowMessageW(open_message_name);
     const auto taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (!open_message || !taskbar_created) return 1;
@@ -1195,6 +1179,7 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
         const HANDLE objects[]{mutex.value, ready.value};
         const auto event = WaitForMultipleObjects(2, objects, FALSE, 5000);
         if (event == WAIT_OBJECT_0 + 1) {
+            if (startup) return 0;
             const HWND window = FindWindowW(window_class, nullptr);
             if (!window) return 1;
             DWORD pid = 0;
@@ -1207,7 +1192,7 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
     ResetEvent(ready.value);
     // 主界面只输入数字，避免窗口焦点触发第三方输入法及其后台组件。
     ImmDisableIME(GetCurrentThreadId());
-    INITCOMMONCONTROLSEX commons{sizeof(commons), ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX commons{sizeof(commons), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&commons);
     Window app(instance, backend);
     app.evidence_path = backend.evidence_location();
@@ -1237,9 +1222,12 @@ int run_editor(HINSTANCE instance, EditorBackend& backend) {
                                 work.top + (work.bottom - work.top - height) / 2, width, height,
                                 nullptr, nullptr, instance, &app);
     if (!hwnd) return 1;
-    ShowWindow(hwnd, SW_SHOW);
-    app.add_tray();
-    app.read();
+    if (startup) app.minimize();
+    else {
+        ShowWindow(hwnd, SW_SHOW);
+        app.add_tray();
+        app.read();
+    }
     SetEvent(ready.value);
     MSG msg{};
     BOOL next = FALSE;

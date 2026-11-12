@@ -6,6 +6,8 @@ namespace {
 constexpr auto registry_key = L"Software\\LGHubLite";
 constexpr auto evidence_value = L"EvidenceFolder";
 constexpr auto close_value = L"CloseAction";
+constexpr auto run_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr auto startup_value = L"LG Hub Lite";
 
 class LiveBackend final : public EditorBackend {
 public:
@@ -134,12 +136,40 @@ public:
         if (RegGetValueW(HKEY_CURRENT_USER, registry_key, close_value, RRF_RT_REG_DWORD,
                          nullptr, &value, &size) != ERROR_SUCCESS) return CloseAction::ask;
         const auto action = static_cast<CloseAction>(value);
-        return action == CloseAction::exit || action == CloseAction::tray ? action : CloseAction::ask;
+        return action == CloseAction::exit || action == CloseAction::tray || action == CloseAction::taskbar_and_tray ?
+            action : CloseAction::ask;
     }
     bool remember_close(CloseAction action) override {
         const auto value = static_cast<DWORD>(action);
         return RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, close_value, REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
     }
+    std::optional<bool> startup_enabled() override {
+        DWORD size = 0;
+        const auto status = RegGetValueW(HKEY_CURRENT_USER, run_key, startup_value, RRF_RT_REG_SZ,
+                                         nullptr, nullptr, &size);
+        if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return false;
+        if (status != ERROR_SUCCESS) return {};
+        return size > sizeof(wchar_t);
+    }
+
+    /** 为当前用户注册当前便携 EXE 的绝对路径。Run 值使用带引号的命令行，最长 260 个字符。 */
+    bool set_startup(bool enabled) override {
+        if (!enabled) {
+            const auto status = RegDeleteKeyValueW(HKEY_CURRENT_USER, run_key, startup_value);
+            return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+        }
+
+        wchar_t executable[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
+        if (!length || length >= std::size(executable)) return false;
+        std::wstring command = L"\"" + std::wstring(executable, length) + L"\" ";
+        command += startup_argument;
+        if (command.size() > MAX_PATH) return false;
+        const auto bytes = static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t));
+        return RegSetKeyValueW(HKEY_CURRENT_USER, run_key, startup_value, REG_SZ,
+                               command.c_str(), bytes) == ERROR_SUCCESS;
+    }
+
     bool writes_enabled() const override { return live_writes_enabled(); }
 };
 }
