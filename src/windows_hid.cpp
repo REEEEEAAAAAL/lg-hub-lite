@@ -196,6 +196,20 @@ std::unique_ptr<Transport> open_hid(const HidCollection& collection) {
     require(collection.pid!=0xc547 || short_collection.has_value(),"Receiver short HID collection is missing",Errc::unsupported);
     return std::make_unique<WindowsTransport>(collection,short_collection ? &*short_collection : nullptr);
 }
+
+std::optional<Connection> g502_usb_connection(std::uint16_t vid, std::uint16_t pid) {
+    if (vid != 0x046d) return {};
+    if (g502_model(pid)) return Connection::wired;
+    // 共享接收器可能配对多种设备，只用作探测入口。具体型号由鼠标的 0x0003 应答决定。
+    switch (pid) {
+    case 0xc539: case 0xc53a: case 0xc53d: case 0xc53f:
+    case 0xc541: case 0xc545: case 0xc547: case 0xc54d:
+        return Connection::wireless;
+    default:
+        return {};
+    }
+}
+
 std::optional<HidCollection> find_short_collection(const HidCollection& selected,const std::vector<HidCollection>& all) {
     require(!selected.interface_id.empty(),"Missing HID parent identity",Errc::unsupported);
     std::optional<HidCollection> result;

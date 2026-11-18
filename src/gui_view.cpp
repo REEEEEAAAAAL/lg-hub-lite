@@ -126,13 +126,9 @@ POINT photo_point(POINT point, RECT bounds) {
 
 /** 实物图只使用已核对的 11 键板载布局。未知布局的可读数据仍使用协议槽位标签。 */
 bool known_diagram(const Window& app) {
-    return app.draft && app.draft->original.buttons.size() == physical.size() &&
+    const auto* model = app.base ? g502_model(app.base->snapshot.identity) : nullptr;
+    return model && model->usb_pid == 0xc098 && app.draft && app.draft->original.buttons.size() == physical.size() &&
         app.base->snapshot.caps.descriptor[1] == 3;
-}
-
-std::wstring slot_name(const Window& app, unsigned slot) {
-    if (known_diagram(app)) return physical.at(slot);
-    return L"协议槽位 " + std::to_wstring(slot);
 }
 
 /** 名称对应设备使用的 USB HID 键码，编码器支持的其他值保留数字名称。 */
@@ -220,8 +216,6 @@ void combo(HWND child, const std::vector<std::wstring>& items, int selected) {
     }
     if (selection(child) != selected) SendMessageW(child, CB_SETCURSEL, static_cast<WPARAM>(selected), 0);
 }
-
-std::wstring connection_name(Connection kind) { return kind == Connection::wired ? L"USB 有线" : L"LIGHTSPEED 接收器"; }
 
 /**
  * 低 DPI 区段占用更长的标尺空间，便于拖动常用档位。正逆变换共用同一个分段点，
@@ -415,12 +409,12 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
         item.hwndItem = hwnd;
         item.hDC = dc;
         item.rcItem = rect;
-        if (enabled) item.rcItem.right -= app.scale(24);
+        if (enabled || id == device_id) item.rcItem.right -= app.scale(24);
         app.draw_item(item, color);
-        if (enabled) {
+        if (enabled || id == device_id) {
             const auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
             const int x = rect.right - app.scale(14), y = rect.bottom / 2;
-            const auto chevron = focused ? color.accent : color.secondary;
+            const auto chevron = focused ? color.accent : enabled ? color.secondary : color.disabled;
             line(dc, x - app.scale(4), y - app.scale(2), x, y + app.scale(2), chevron);
             line(dc, x, y + app.scale(2), x + app.scale(5), y - app.scale(3), chevron);
             SelectObject(dc, old_pen);
@@ -607,7 +601,7 @@ void Window::create_view() {
         SendMessageW(child, CB_SETMINVISIBLE, 7, 0);
         return child;
     };
-    title = label(L"G502 X LIGHTSPEED");
+    title = label(L"罗技 G502 系列");
     summary = label(L"");
     battery = make(L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX);
     battery_icon = make(L"STATIC", L"", 0);
@@ -626,7 +620,6 @@ void Window::create_view() {
         SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
     }
     device_label = label(L"设备连接");
-    device_value = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
     dropdown(device_id);
     profile_label = label(L"编辑配置");
     dropdown(profile_id);
@@ -749,9 +742,10 @@ void Window::layout_view() {
     const int profile_x = activate_x - gap - profile_width;
     const int device_width = profile_x - view.left - gap;
     position(device_label, view.left, 78, device_width, 18);
-    position(device_value, view.left, 98, device_width, row);
     position(profile_label, profile_x, 78, profile_width, 18);
     move(device_id, view.left, 98, device_width, 225);
+    // 收起时与配置控件共用一行，展开时为完整型号和连接方式留出空间。
+    SendMessageW(control(device_id), CB_SETDROPPEDWIDTH, scale(410), 0);
     move(profile_id, profile_x, 98, profile_width, 215);
     move(activate_id, activate_x, 98, activate_width);
     move(evidence_id, evidence_x, 98, evidence_width);
@@ -1014,6 +1008,8 @@ void Window::render() {
     };
     auto show = [&](int id, bool visible) { visibility(control(id), visible); };
     const auto* live = fresh && selected ? &devices.at(*selected).snapshot : nullptr;
+    const auto* model = base ? g502_model(base->snapshot.identity) : nullptr;
+    put(title, model ? widen(model->name) : L"罗技 G502 系列");
     std::wstring info;
     if (live) {
         const auto profile = live->mode == 1 && live->active_sector ? L"生效配置 " + std::to_wstring(live->active_sector) :
@@ -1033,18 +1029,16 @@ void Window::render() {
         InvalidateRect(battery_icon, nullptr, FALSE);
     }
     std::vector<std::wstring> device_names, profile_names;
-    for (std::size_t i = 0; i < devices.size(); ++i)
-        device_names.push_back(connection_name(devices[i].snapshot.connection) +
-                               (devices.size() > 1 ? L" (" + std::to_wstring(i + 1) + L")" : L""));
-    const bool choose_device = device_names.size() > 1;
-    if (choose_device) combo(control(device_id), device_names, selected ? static_cast<int>(*selected) : -1);
-    else {
-        const auto connection = live ? connection_name(live->connection) : working ? L"正在读取…" :
-            base ? L"连接待核实" : L"无可用设备";
-        put(device_value, connection);
+    for (const auto& device : devices) {
+        const auto& snapshot = device.snapshot;
+        const auto* device_model = g502_model(snapshot.identity);
+        auto name = widen(device_model ? device_model->name : snapshot.identity.name) +
+                    L" · " + (snapshot.connection == Connection::wired ? L"USB" : L"接收器");
+        if (devices.size() > 1) name = std::to_wstring(device_names.size() + 1) + L". " + name;
+        device_names.push_back(std::move(name));
     }
-    show(device_id, editor && choose_device);
-    visibility(device_value, editor && !choose_device);
+    combo(control(device_id), device_names, selected ? static_cast<int>(*selected) : -1);
+    show(device_id, editor);
     for (auto child : {device_label, profile_label, page_hint, message}) visibility(child, editor);
     for (int id : {profile_id, evidence_id, activate_id, dpi_tab, mapping_tab, rate_tab,
                    reload_id, discard_id, restore_id, save_id})
@@ -1067,7 +1061,7 @@ void Window::render() {
     }
     const auto selected_profile = std::find(profiles.begin(), profiles.end(), sector);
     combo(control(profile_id), profile_names, selected_profile == profiles.end() ? -1 : static_cast<int>(selected_profile - profiles.begin()));
-    enable(device_id, !working && choose_device);
+    enable(device_id, !working && !device_names.empty());
     enable(profile_id, !working && profile_names.size() > 1 && matches_latest());
     enable(evidence_id, !working && backend.writes_enabled());
     put(control(evidence_id), evidence && issue.empty() ? L"更换验收文件夹" : L"选取验收文件夹");
@@ -1086,7 +1080,7 @@ void Window::render() {
         else if (preview_blocked) hint = L"实时试用暂不可用。重新读取后可再试。";
         put(page_hint, hint);
     } else if (show_mapping) {
-        put(page_hint, L"选择实物图上的按键，或从列表选择按键。");
+        put(page_hint, known_diagram(*this) ? L"选择实物图上的按键，或从列表选择按键。" : L"从列表选择板载按键槽位。");
     } else put(page_hint, L"高回报率可能增加系统处理鼠标输入的开销。");
 
     visibility(dpi_track, show_dpi && draft);
@@ -1150,7 +1144,8 @@ void Window::render() {
         const auto& original = draft->original.buttons;
         if (slot >= original.size()) slot = 0;
         std::vector<std::wstring> slot_names;
-        for (unsigned i = 0; i < original.size(); ++i) slot_names.push_back(L"实体按键 · " + slot_name(*this, i));
+        for (unsigned i = 0; i < original.size(); ++i)
+            slot_names.push_back(diagram ? L"实体按键 · " + std::wstring(physical.at(i)) : L"协议槽位 " + std::to_wstring(i));
         combo(control(slot_id), slot_names, static_cast<int>(slot));
         enable(slot_id, !working);
         const bool writable = editable && slot != 0 && evidence_matches() &&
@@ -1371,7 +1366,8 @@ void Window::input(int id, int notification) {
         } else if (id >= dpi_enable_first && id < dpi_enable_first + 5) {
             const auto i = static_cast<std::size_t>(id - dpi_enable_first);
             auto& value = draft->dpi.values[i];
-            if (value && (draft->dpi.default_index == i || draft->dpi.shift_index == i || draft->active_dpi == i)) {
+            const bool shift_uses_slot = layout(base->snapshot).dpi_shift && draft->dpi.shift_index == i;
+            if (value && (draft->dpi.default_index == i || shift_uses_slot || draft->active_dpi == i)) {
                 status_text(L"此档位仍被引用。请先更改默认、Shift 或点选另一个待应用档位。", Tone::warning);
                 return;
             }
@@ -1420,7 +1416,8 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
                 label.resize(static_cast<std::size_t>(size));
             }
         } else if (id == profile_id) label = L"无可用配置";
-        else if (id == device_id) label = L"选择设备";
+        else if (id == device_id) label = busy && !checking_profile ? L"正在读取…" :
+            devices.empty() ? L"无可用设备" : L"选择设备";
     } else {
         label.resize(static_cast<std::size_t>(GetWindowTextLengthW(item.hwndItem)) + 1);
         label.resize(static_cast<std::size_t>(GetWindowTextW(item.hwndItem, label.data(), static_cast<int>(label.size()))));

@@ -70,9 +70,8 @@ SaveResult ConfigService::change_profile(const Snapshot& base, const Evidence& e
         prepared.sectors.at(sector) = apply_patch(base, check);
     }
     Snapshot target = prepared;
-    auto& directory = target.sectors.at(0);
-    directory.at(4u * (sector - 1u) + 2u) = source ? 1 : 0;
-    seal(directory);
+    set_profile_enabled(target, sector, source.has_value());
+    const auto& directory = target.sectors.at(0);
     validate_snapshot(target);
 
     std::uint16_t fallback = 0;

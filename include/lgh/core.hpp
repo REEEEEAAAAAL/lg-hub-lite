@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lgh {
@@ -70,6 +71,13 @@ struct Identity {
     Bytes unit_id, model_id, firmware;
     bool operator==(const Identity&) const = default;
 };
+struct G502Model {
+    std::uint16_t usb_pid, wireless_pid;
+    std::string_view name;
+};
+/** 由 USB PID 查找直接连接的型号，由 HID++ model ID 查找实际鼠标。接收器 PID 不参与型号识别。 */
+const G502Model* g502_model(std::uint16_t usb_pid);
+const G502Model* g502_model(const Identity&);
 bool same_device(const Identity&, const Identity&);
 struct Capabilities {
     Bytes descriptor; // 0x8100 的完整 16 字节描述；未知格式仍保留供诊断。
@@ -98,6 +106,8 @@ Layout layout(const Snapshot&);
 void validate_snapshot(const Snapshot&, std::optional<std::uint16_t> damaged_sector = {});
 bool same_storage(const Snapshot&, const Snapshot&);
 std::vector<std::uint16_t> enabled_profiles(const Snapshot&);
+/** 修改一个用户槽位的目录记录。新增可填入目录终止符所在的首个空槽。 */
+void set_profile_enabled(Snapshot&, std::uint16_t sector, bool enabled);
 std::string describe_binding(std::span<const std::uint8_t>);
 enum class ActionKind { mouse, key, media, special, disabled };
 struct Action {
@@ -122,7 +132,7 @@ struct ProfileSettings {
 ProfileSettings profile_settings(const Snapshot&, std::uint16_t sector);
 /** 按设备报告的步长或离散列表校验 DPI 数值。 */
 bool supports_dpi(const Capabilities&, std::uint16_t value);
-/** 判断传感器读回值是否与请求值或 G502 X 实测的高 DPI 取整值一致。 */
+/** 判断传感器读回值是否与请求值或 G502 X LIGHTSPEED 实测的高 DPI 取整值一致。 */
 bool runtime_dpi_matches(const Snapshot&, std::uint16_t requested, std::uint16_t actual);
 /** 返回设备能力中可按板载整数周期精确编码的 Hz 档位，按频率递增排序。 */
 std::vector<unsigned> supported_rates(const Capabilities&);
@@ -135,9 +145,9 @@ struct Patch {
 Bytes apply_patch(const Snapshot&, const Patch&);
 Patch read_patch(const std::filesystem::path&);
 
-// 两种连接的稳定快照仅验证存储格式；物理布局和动作能力还须由实机核对记录授权。
+// 两份稳定快照验证存储格式。纯有线型号使用独立的第二份 USB 捕获。
 struct Evidence {
-    Snapshot wired, wireless;
+    Snapshot wired, second;
     std::vector<unsigned> verified_buttons;
     std::vector<Action> verified_actions;
     bool physical_layout_verified = false;
@@ -148,7 +158,10 @@ struct Evidence {
 };
 /** 判断旧草稿能否继续使用。比较完整存储和运行选择，允许同一设备在两种已知连接之间切换。 */
 bool same_save_baseline(const Snapshot&, const Snapshot&);
-Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
+/** 校验两份捕获的连接方式、设备身份、能力及原始板载数据。 */
+void validate_captures(const Snapshot& wired, const Snapshot& second);
+/** second 为空时，按型号在第一份快照旁读取 wireless.lghsnap 或 wired-repeat.lghsnap。 */
+Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& second,
                        const std::filesystem::path& acceptance);
 struct Device {
     virtual ~Device() = default;

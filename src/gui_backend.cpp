@@ -21,11 +21,10 @@ public:
         bool found_interface = false;
         std::wstring error;
         for (const auto& collection : enumerate_hid()) {
-            // 接收器 PID 只能定位 HID++ 接口，目标身份仍由鼠标本身报告。
-            if ((collection.pid != 0xc547 && collection.pid != 0xc098) ||
-                collection.input_size < 20 || collection.output_size < 20) continue;
+            const auto connection = g502_usb_connection(collection.vid, collection.pid);
+            if (!connection || collection.input_size < 20 || collection.output_size < 20) continue;
             found_interface = true;
-            const bool wired = collection.pid == 0xc098;
+            const bool wired = *connection == Connection::wired;
             for (unsigned i = wired ? 255u : 1u; i <= (wired ? 255u : 6u); ++i) {
                 auto index = static_cast<std::uint8_t>(i);
                 try {
@@ -49,7 +48,7 @@ public:
         }
         if (result.devices.empty()) {
             result.note = found_interface ? L"鼠标暂不可用。移动鼠标唤醒，或接好 USB 数据线，再重新读取。"
-                                          : L"未找到 G502 X LIGHTSPEED。插入接收器或连接 USB 数据线后重新读取。";
+                                          : L"未找到 G502 系列鼠标。插入接收器或连接 USB 数据线后重新读取。";
             if (!error.empty()) result.note += L" " + error;
         }
         result.conflicting_tools = conflicting_tools_running();
@@ -116,9 +115,9 @@ public:
         return ConfigService(device, backups).change_profile(base.snapshot, evidence, sector, source);
     }
 
-    /** 目录中的两份诊断快照及动作验收文件作为同一组证据验证。 */
+    /** 按第一份快照的型号加载另一连接或独立重复捕获。 */
     Evidence load_evidence(const std::filesystem::path& path) override {
-        return read_evidence(path / L"wired.lghsnap", path / L"wireless.lghsnap", path / L"acceptance.txt");
+        return read_evidence(path / L"wired.lghsnap", {}, path / L"acceptance.txt");
     }
     /** 读取上次选择的本机目录。路径不可用时界面仍能打开并重新选取证据。 */
     std::filesystem::path evidence_location() override {

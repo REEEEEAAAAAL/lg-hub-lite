@@ -109,7 +109,7 @@ bool active_profile_changed(const Snapshot& previous, const Snapshot& current) {
 
 std::wstring failure_text(const Failure& failure) {
     if (failure.message.find(L"G HUB") != std::wstring::npos || failure.message.find(L"Conflicting application") != std::wstring::npos)
-        return L"请关闭 G HUB / OMM 后重新读取。";
+        return L"请关闭罗技配置软件后重新读取。";
     if (failure.message.find(L"Device changed") != std::wstring::npos)
         return L"设备配置已在外部变化。请重新读取并检查草稿。";
     if (failure.code == Errc::disconnected || failure.code == Errc::timeout)
@@ -319,7 +319,7 @@ std::wstring Window::access_issue() const {
     if (!base) return L"";
     if (!matches_latest()) return L"草稿基准待核实。请重新读取，配置变化后可放弃草稿并载入新配置。";
     if (!backend.writes_enabled()) return L"此构建为只读模式。";
-    if (conflicting) return L"G HUB / OMM 正在运行。关闭后请重新读取。";
+    if (conflicting) return L"罗技配置软件正在运行。关闭后请重新读取。";
     if (!evidence) return evidence_note.empty() ? L"请先选取本机验收文件夹，启用保存与恢复。" : evidence_note;
     if (!evidence_matches()) return L"当前设备、固件或配置格式未通过所选验收记录的校验。";
     return {};
@@ -394,7 +394,7 @@ void Window::read() {
 }
 
 void Window::check_profile() {
-    if (busy || modal || !fresh || !selected) return;
+    if (busy || modal || !fresh || !selected || devices.at(*selected).snapshot.caps.descriptor.empty()) return;
     checking_profile = true;
     start([this, index = *selected, device = devices.at(*selected)] {
         return ProfileRead{index, backend.read_profile_change(device)};
@@ -431,7 +431,8 @@ void Window::select_dpi(unsigned index, std::uint16_t value, bool update_text) {
     const auto slot = static_cast<std::uint8_t>(index);
     draft->active_dpi = snapshot.mode == 1 && snapshot.active_sector == sector && snapshot.dpi_index == slot
         ? std::nullopt : std::optional(slot);
-    if (!preview_blocked && access_issue().empty() && supports_dpi(snapshot.caps, snapshot.current_dpi)) {
+    if (!preview_blocked && access_issue().empty() && (snapshot.mode != 1 || snapshot.active_sector) &&
+        supports_dpi(snapshot.caps, snapshot.current_dpi)) {
         const DpiPreview target{value, slot};
         if (preview_job || checking_profile) queued_preview = target;
         else if (live_preview ? live_preview->value != value || live_preview->slot != slot :
@@ -749,7 +750,7 @@ void Window::choose_evidence() {
         const auto path = select_path(hwnd, true, evidence_path);
         modal = false;
         if (path.empty()) return;
-        status_text(L"正在检查双连接快照与验收记录……");
+        status_text(L"正在检查设备快照与验收记录……");
         start([this, path] {
             auto record = backend.load_evidence(path);
             return ImportedEvidence{std::move(record), path, backend.remember_evidence(path)};
@@ -1132,9 +1133,15 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
     case WM_DEVICECHANGE:
         if ((w == DBT_DEVICEARRIVAL || w == DBT_DEVICEREMOVECOMPLETE) && l) {
             auto* info = reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W*>(l);
-            if (info->dbcc_devicetype == DBT_DEVTYP_DEVICEINTERFACE &&
-                (StrStrIW(info->dbcc_name, L"vid_046d&pid_c547") || StrStrIW(info->dbcc_name, L"vid_046d&pid_c098")))
-                connection_changed();
+            if (info->dbcc_devicetype != DBT_DEVTYP_DEVICEINTERFACE) break;
+            constexpr std::wstring_view prefix = L"vid_046d&pid_";
+            if (const auto* match = StrStrIW(info->dbcc_name, prefix.data())) {
+                const auto* start = match + prefix.size();
+                wchar_t* end = nullptr;
+                const auto pid = std::wcstoul(start, &end, 16);
+                if (end == start + 4 && g502_usb_connection(0x046d, static_cast<std::uint16_t>(pid)))
+                    connection_changed();
+            }
         }
         break;
     case WM_POWERBROADCAST:

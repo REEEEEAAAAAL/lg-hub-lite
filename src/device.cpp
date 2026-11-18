@@ -23,6 +23,14 @@ Identity read_identity(Protocol& p, std::uint8_t info, std::string name) {
     }
     return identity;
 }
+
+/** 0x8100 返回大端扇区号。界面只跟踪用户区，ROM 选择和主机模式没有可编辑的生效槽位。 */
+std::pair<std::uint8_t, std::uint8_t> read_onboard_selection(Protocol& p, std::uint8_t onboard, std::uint8_t mode) {
+    if (mode != 1) return {0, 0};
+    const auto sector = be16(p.call(onboard, 4), 0);
+    if (!sector || sector > 16) return {0, 0};
+    return {static_cast<std::uint8_t>(sector), p.call(onboard, 11).at(0)};
+}
 }
 HidDevice::HidDevice(HidCollection collection, std::uint8_t index)
     : collection_(std::move(collection)), index_(index) {
@@ -88,11 +96,10 @@ std::optional<Snapshot> HidDevice::read_profile_change(const Snapshot& previous)
     require(onboard, "Onboard profile feature unavailable", Errc::unsupported);
     const auto mode = p.call(onboard, 2).at(0);
     if (mode != 1 && mode == previous.mode) return {};
-    const auto active_sector = p.call(onboard, 4).at(1);
-    const auto dpi_index = p.call(onboard, 11).at(0);
+    const auto [active_sector, dpi_index] = read_onboard_selection(p, onboard, mode);
     if (mode == previous.mode && active_sector == previous.active_sector && dpi_index == previous.dpi_index) return {};
 
-    if (mode == 1) {
+    if (mode == 1 && active_sector) {
         std::vector<std::uint16_t> cached;
         try { cached = enabled_profiles(previous); }
         catch (const Error&) { /* 目录无法解析时，完整读回保留只读诊断信息。 */ }
@@ -134,6 +141,7 @@ std::optional<std::uint16_t> HidDevice::set_runtime_dpi(const Snapshot& base, st
     require(live_writes_enabled(), "This build disables device writes", Errc::unsupported);
     require(protocol_ != nullptr, "HID session is closed", Errc::disconnected);
     require(supports_dpi(base.caps, value), "Invalid runtime DPI value");
+    require(base.mode != 1 || base.active_sector, "Select a user profile before previewing DPI", Errc::unsupported);
     auto& p = *protocol_;
     require(same_device(base.identity, read_identity(p, p.feature(3), base.identity.name)),
             "Device changed during DPI preview", Errc::conflict);
@@ -142,8 +150,9 @@ std::optional<std::uint16_t> HidDevice::set_runtime_dpi(const Snapshot& base, st
     require(onboard && dpi, "Runtime DPI feature unavailable", Errc::unsupported);
     auto current = [&] { return be16(p.call(dpi, 2, std::array<std::uint8_t, 1>{0}), 1); };
     auto same_selection = [&] {
-        return p.call(onboard, 2).at(0) == base.mode && p.call(onboard, 4).at(1) == base.active_sector &&
-               p.call(onboard, 11).at(0) == base.dpi_index;
+        const auto mode = p.call(onboard, 2).at(0);
+        return mode == base.mode &&
+               read_onboard_selection(p, onboard, mode) == std::pair{base.active_sector, base.dpi_index};
     };
     if (!same_selection()) {
         if (restoring) return {};
@@ -179,7 +188,7 @@ std::optional<std::uint16_t> HidDevice::set_runtime_dpi(const Snapshot& base, st
 }
 
 /**
- * 先探测协议版本和设备名，区分接收器后的实际鼠标与接收器本身。界面发现仅接受目标型号，
+ * 先探测协议版本与设备身份，区分接收器后的实际鼠标与接收器本身。界面发现仅接受目标型号，
  * 通用诊断可继续查看其他型号。功能索引由当前会话发现，不能跨设备或重连复用。
  * 扇区以原始字节返回，格式与 CRC 由配置层判断，以便诊断或显式恢复损坏的单个配置。
  */
@@ -201,12 +210,16 @@ Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
         auto count = std::min<std::size_t>(fragment.size(), length - s.identity.name.size());
         s.identity.name.append(reinterpret_cast<const char*>(fragment.data()), count);
     }
-    if (supported_only) require(s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless",
-                               "This application only supports G502 X LIGHTSPEED", Errc::unsupported);
     s.feature_indices.emplace(5, name);
-    for (auto id : {0x0001, 0x0003, 0x2201, 0x8060, 0x8100, 0x1b04})
-        s.feature_indices.emplace(static_cast<std::uint16_t>(id), p.feature(static_cast<std::uint16_t>(id)));
+    s.feature_indices.emplace(3, p.feature(3));
     s.identity = read_identity(p, s.feature_indices.at(3), std::move(s.identity.name));
+    if (supported_only) {
+        const auto* model = g502_model(s.identity);
+        require(model && (s.connection == Connection::wired ? model->usb_pid == collection_.pid : model->wireless_pid != 0),
+                "This application only supports Logitech G502 mice", Errc::unsupported);
+    }
+    for (auto id : {0x0001, 0x2201, 0x8060, 0x8100, 0x1b04})
+        s.feature_indices.emplace(static_cast<std::uint16_t>(id), p.feature(static_cast<std::uint16_t>(id)));
     auto dpi = s.feature_indices.at(0x2201);
     if (dpi) {
         require(p.call(dpi, 0).at(0) == 1, "Multiple sensor format is unsupported", Errc::unsupported);
@@ -227,10 +240,9 @@ Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
     s.caps.descriptor = p.call(onboard_, 0);
     require(s.caps.descriptor.size() == 16, "Truncated memory descriptor", Errc::protocol);
     s.mode = p.call(onboard_, 2).at(0);
-    auto current = p.call(onboard_, 4);
-    // G502 X 的返回值是 1 起始的扇区号。保留该表示，避免再做一次偏移。
-    s.active_sector = current.at(1);
-    s.dpi_index = p.call(onboard_, 11).at(0);
+    const auto [sector, dpi_index] = read_onboard_selection(p, onboard_, s.mode);
+    s.active_sector = sector;
+    s.dpi_index = dpi_index;
     const auto size = be16(s.caps.descriptor, 7);
     const auto profiles = s.caps.descriptor[3];
     require(profiles > 0 && profiles <= 16, "Invalid profile count", Errc::unsupported);
@@ -271,7 +283,7 @@ bool conflicting_tools_running() {
         std::wstring name(entry.szExeFile);
         std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
         if (name == L"lghub.exe" || name == L"lghub_agent.exe" || name == L"lghub_system_tray.exe" ||
-            name == L"onboardmemorymanager.exe" || name == L"omm.exe") return true;
+            name == L"onboardmemorymanager.exe" || name == L"omm.exe" || name == L"lcore.exe") return true;
     } while (Process32NextW(snapshot, &entry));
     require(GetLastError() == ERROR_NO_MORE_FILES, "Incomplete process enumeration", Errc::io);
     return false;

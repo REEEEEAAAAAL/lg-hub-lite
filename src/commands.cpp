@@ -65,10 +65,14 @@ Patch read_patch(const std::filesystem::path& path) {
     require(fields.contains("sector") && patch.sector > 0, "Patch requires a target sector");
     return patch;
 }
-Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& wireless,
+Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& second,
                        const std::filesystem::path& acceptance) {
     Evidence evidence;
-    evidence.wired = read_snapshot(wired); evidence.wireless = read_snapshot(wireless);
+    evidence.wired = read_snapshot(wired);
+    const auto* model = g502_model(evidence.wired.identity);
+    require(model != nullptr, "Evidence must belong to a Logitech G502 mouse", Errc::unsupported);
+    const auto default_name = model->wireless_pid ? "wireless.lghsnap" : "wired-repeat.lghsnap";
+    evidence.second = read_snapshot(second.empty() ? wired.parent_path() / default_name : second);
     lines(acceptance, [&](const std::string& verb, std::istream& stream) {
         if (verb == "layout-confirmed") {
             require(!evidence.physical_layout_verified, "Duplicate layout confirmation");

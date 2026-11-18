@@ -43,7 +43,7 @@ void print(const lgh::Snapshot& s) {
             for (unsigned i = 0; i < layout.buttons; ++i)
                 std::cout << "  Protocol button slot " << i << ": " << lgh::describe_binding(std::span(bytes).subspan(32 + 4 * i, 4)) << '\n';
         }
-        std::cout << "Known format. Hardware writes remain gated on dual-connection and physical-layout validation.\n";
+        std::cout << "Known format. Hardware writes require matching captures and physical-layout validation.\n";
     } catch (const lgh::Error& e) { std::cout << "Read-only format: " << e.what() << '\n'; }
 }
 unsigned number(const char* text) {
@@ -199,27 +199,25 @@ int main(int argc, char** argv) {
             return lgh::run_acceptance(collections[collection],static_cast<std::uint8_t>(index),evidence,argv[7],first,last);
         }
         if (argc == 4 && std::string(argv[1]) == "compare") {
-            auto wired = lgh::read_snapshot(argv[2]), wireless = lgh::read_snapshot(argv[3]);
-            lgh::validate_snapshot(wired); lgh::validate_snapshot(wireless);
-            std::cout << "Identity: name=" << (wired.identity.name == wireless.identity.name)
-                      << " unit=" << (wired.identity.unit_id == wireless.identity.unit_id)
-                      << " model=" << (wired.identity.model_id == wireless.identity.model_id)
-                      << " raw-firmware=" << (wired.identity.firmware == wireless.identity.firmware)
-                      << " device/firmware=" << lgh::same_device(wired.identity,wireless.identity)
-                      << "\nCapabilities=" << (wired.caps == wireless.caps) << " sectors=" << (wired.sectors == wireless.sectors) << '\n';
-            if (wired.identity.firmware.size() == wireless.identity.firmware.size()) {
+            auto wired = lgh::read_snapshot(argv[2]), second = lgh::read_snapshot(argv[3]);
+            std::cout << "Identity: name=" << (wired.identity.name == second.identity.name)
+                      << " unit=" << (wired.identity.unit_id == second.identity.unit_id)
+                      << " model=" << (wired.identity.model_id == second.identity.model_id)
+                      << " raw-firmware=" << (wired.identity.firmware == second.identity.firmware)
+                      << " device/firmware=" << lgh::same_device(wired.identity,second.identity)
+                      << "\nCapabilities=" << (wired.caps == second.caps) << " sectors=" << (wired.sectors == second.sectors) << '\n';
+            if (wired.identity.firmware.size() == second.identity.firmware.size()) {
                 std::cout << "Firmware differing byte offsets:";
                 for (std::size_t i=0;i<wired.identity.firmware.size();++i)
-                    if(wired.identity.firmware[i]!=wireless.identity.firmware[i]) std::cout << ' ' << i;
+                    if(wired.identity.firmware[i]!=second.identity.firmware[i]) std::cout << ' ' << i;
                 std::cout << '\n';
             }
             for (const auto& [id,bytes] : wired.sectors) {
-                auto found=wireless.sectors.find(id);
-                if (found == wireless.sectors.end() || bytes != found->second) std::cout << "Storage differs in sector " << id << '\n';
+                auto found=second.sectors.find(id);
+                if (found == second.sectors.end() || bytes != found->second) std::cout << "Storage differs in sector " << id << '\n';
             }
-            lgh::require(wired.connection == lgh::Connection::wired && wireless.connection == lgh::Connection::wireless &&
-                         lgh::same_storage(wired, wireless), "Wired/wireless identity, capabilities or storage differ");
-            std::cout << "Dual-connection identity, firmware, capabilities and storage match (active transport PID may differ). Physical layout acceptance is still required.\n";
+            lgh::validate_captures(wired, second);
+            std::cout << "Device identity, firmware, capabilities and storage match. Physical layout acceptance is still required.\n";
             return 0;
         }
         if (argc == 5 && std::string(argv[1]) == "draft") {
@@ -269,12 +267,12 @@ int main(int argc, char** argv) {
                   << "  button-info <collection> <device index>\n"
                   << "  observe-buttons <collection> <device index> <seconds: 1..60>\n"
                   << "  verify-buttons <collection> <device index> <new-local-log> [earlier-log]\n"
-                  << "  compare <wired.lghsnap> <wireless.lghsnap>\n"
-                  << "  acceptance <collection> <index> <wired> <wireless> <acceptance> <new-local-log> [first-case] [last-case]\n"
+                  << "  compare <wired.lghsnap> <wireless-or-wired-repeat.lghsnap>\n"
+                  << "  acceptance <collection> <index> <wired> <wireless> <acceptance> <new-local-log> [first-case] [last-case] (G502 X LIGHTSPEED)\n"
                   << "  draft <base.lghsnap> <patch.txt> <draft.lghsnap>\n"
-                  << "  save <collection> <index> <base> <patch> <wired> <wireless> <acceptance> [--use-onboard] [--dpi-slot=0..4]\n"
-                  << "  restore <collection> <index> <base> <backup> <sector> <wired> <wireless> <acceptance> [--use-onboard]\n"
-                  << "Live writes: " << (lgh::live_writes_enabled() ? "enabled (evidence required)" : "disabled until phase 1 hardware acceptance") << '\n';
+                  << "  save <collection> <index> <base> <patch> <wired> <second-capture> <acceptance> [--use-onboard] [--dpi-slot=0..4]\n"
+                  << "  restore <collection> <index> <base> <backup> <sector> <wired> <second-capture> <acceptance> [--use-onboard]\n"
+                  << "Live writes: " << (lgh::live_writes_enabled() ? "enabled (evidence required)" : "disabled in this build") << '\n';
         return argc == 1 ? 0 : 2;
     } catch (const std::exception& e) { std::cerr << "Error: " << e.what() << '\n'; return 1; }
 }

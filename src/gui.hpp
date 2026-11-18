@@ -84,7 +84,7 @@ struct Window {
         bool high_contrast;
     } color{};
     std::array<HWND, 220> controls{};
-    HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, device_value{}, profile_label{},
+    HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
          mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{};
     std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};

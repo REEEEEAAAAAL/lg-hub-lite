@@ -109,7 +109,7 @@ struct FakeBackup : BackupStore {
 };
 Evidence evidence(const Snapshot& s) {
     Evidence e{s,s,{1,2,3,4,5,6,7,8,9,10},{{ActionKind::key,6,3}},true};
-    e.wired.connection=Connection::wired; e.wireless.connection=Connection::wireless; return e;
+    e.wired.connection=Connection::wired; e.second.connection=Connection::wireless; return e;
 }
 Patch rate_patch() { Patch p; p.sector=1; p.rate_hz=500; return p; }
 void service_tests(std::vector<Test>& tests) {
@@ -305,6 +305,32 @@ int main() {
             auto a=sample(), b=sample(256); validate_snapshot(a); validate_snapshot(b);
             check(enabled_profiles(a) == std::vector<std::uint16_t>({1,2}), "Directory enabled profiles");
         }},
+        {"G502 models match HID++ identity and accept their onboard formats", [] {
+            struct ModelCase { std::uint16_t usb, wireless; std::uint8_t format; };
+            const ModelCase models[]{{0xc07d,0,1}, {0xc332,0,2}, {0xc08b,0,2}, {0xc08d,0x407f,2},
+                {0xc099,0,4}, {0xc098,0x409f,3}, {0xc095,0x4099,5}, {0xc09e,0x40b2,5}};
+            for (const auto [usb, wireless, format] : models) {
+                auto s = sample();
+                s.identity.name = "Firmware device name";
+                s.identity.model_id = {static_cast<std::uint8_t>(wireless >> 8), static_cast<std::uint8_t>(wireless),
+                    static_cast<std::uint8_t>(usb >> 8), static_cast<std::uint8_t>(usb), 0, 0};
+                s.connection = Connection::wired;
+                s.caps.descriptor[1] = format;
+                check(g502_model(s.identity) == g502_model(usb) && g502_model(usb), "G502 identity did not match USB PID");
+                auto proof = evidence(s);
+                proof.second.connection = wireless ? Connection::wireless : Connection::wired;
+                if (wireless) proof.second.identity.name = "Receiver-side name";
+                proof.validate_for(s);
+                check(valid_crc(apply_patch(s, rate_patch())), "Could not patch a supported layout");
+                proof.second.connection = wireless ? Connection::wired : Connection::wireless;
+                rejects([&] { proof.validate_for(s); }, Errc::unsupported);
+            }
+            auto unrelated = sample();
+            unrelated.identity.model_id = {0x40, 0x93, 0xc0, 0x94, 0, 0};
+            rejects([&] { validate_snapshot(unrelated); }, Errc::unsupported);
+            unrelated.identity.model_id = {0x40, 0x9f, 0xc0, 0x95, 0, 0};
+            rejects([&] { validate_snapshot(unrelated); }, Errc::unsupported);
+        }},
         {"unknown format bad CRC bad directory missing sector", [] {
             auto s=sample(); s.caps.descriptor[1]=9; rejects([&] { validate_snapshot(s); },Errc::unsupported);
             s=sample(); s.sectors[1][4]^=1; rejects([&] { validate_snapshot(s); },Errc::unsupported);
@@ -323,6 +349,19 @@ int main() {
             p.dpi->values[0]=100; p.dpi->values[2]=0; rejects([&] { apply_patch(s,p); });
             p.dpi->values[2]=25700; rejects([&] { apply_patch(s,p); });
             p.dpi->values[2]=3500; s.caps.dpi_step=0; rejects([&] { apply_patch(s,p); });
+        }},
+        {"DPI edits preserve the unused Shift byte when the capability is absent", [] {
+            auto s = sample();
+            s.caps.descriptor[9] = 2;
+            s.sectors.at(1)[2] = 0xff;
+            seal(s.sectors.at(1));
+            Patch p; p.sector = 1;
+            p.dpi = profile_settings(s, 1).dpi;
+            p.dpi->values[0] = 850;
+            const auto changed = apply_patch(s, p);
+            check(changed[2] == 0xff && valid_crc(changed), "DPI edit changed the reserved Shift byte");
+            p.dpi->shift_index = 0;
+            rejects([&] { apply_patch(s, p); });
         }},
         {"report rate capability mask and exact milliseconds", [] {
             auto s=sample(); Patch p; p.sector=1;
@@ -435,18 +474,26 @@ int main() {
         auto root=std::filesystem::temp_directory_path()/"lgh-tests-acceptance";
         std::filesystem::create_directories(root);
         auto s=sample(); auto wired=s; wired.connection=Connection::wired;
-        write_snapshot(root/"wired",wired,false); write_snapshot(root/"wireless",s,false);
+        write_snapshot(root/"wired",wired,false); write_snapshot(root/"wireless.lghsnap",s,false);
         auto write=[&](const char* text) { std::ofstream file(root/"acceptance"); file<<text; };
         write("layout-confirmed\nbutton 1\naction key 6 3\n");
-        auto e=read_evidence(root/"wired",root/"wireless",root/"acceptance");
+        auto e=read_evidence(root/"wired",{},root/"acceptance");
         check(e.verified_buttons==std::vector<unsigned>({1}) && e.verified_actions==std::vector<Action>({{ActionKind::key,6,3}}),"Acceptance parse");
         write("layout-confirmed\nbutton 1\nnative-keyboard-confirmed\n");
-        e=read_evidence(root/"wired",root/"wireless",root/"acceptance");
+        e=read_evidence(root/"wired",root/"wireless.lghsnap",root/"acceptance");
         check(e.native_keyboard_verified && e.verified_actions.empty(),"Keyboard format confirmation altered exact actions");
         write("layout-confirmed\nnative-keyboard-confirmed\nnative-keyboard-confirmed\n");
-        rejects([&] { read_evidence(root/"wired",root/"wireless",root/"acceptance"); });
-        write("button 1\n"); rejects([&] { read_evidence(root/"wired",root/"wireless",root/"acceptance"); },Errc::unsupported);
-        for(const auto* name:{"wired","wireless","acceptance"}) std::filesystem::remove(root/name);
+        rejects([&] { read_evidence(root/"wired",{},root/"acceptance"); });
+        write("button 1\n"); rejects([&] { read_evidence(root/"wired",{},root/"acceptance"); },Errc::unsupported);
+        auto hero = wired;
+        hero.identity.model_id = {0xc0, 0x8b, 0, 0, 0, 0};
+        hero.caps.descriptor[1] = 2;
+        write_snapshot(root/"hero",hero,false);
+        write_snapshot(root/"wired-repeat.lghsnap",hero,false);
+        write("layout-confirmed\n");
+        e = read_evidence(root/"hero",{},root/"acceptance");
+        check(e.second == hero, "Wired-only capture did not use the second USB snapshot");
+        for(const auto* name:{"wired","wireless.lghsnap","hero","wired-repeat.lghsnap","acceptance"}) std::filesystem::remove(root/name);
         std::filesystem::remove(root);
     }});
     tests.push_back({"combined patch changes only permitted fields and trailing CRC", [] {
@@ -521,6 +568,15 @@ int main() {
         rejects([&] { t.observe(2); },Errc::conflict);
     }});
 #ifdef _WIN32
+    tests.push_back({"G502 USB endpoints are distinguished from shared receivers", [] {
+        check(g502_usb_connection(0x046d, 0xc07d) == Connection::wired &&
+              g502_usb_connection(0x046d, 0xc099) == Connection::wired &&
+              g502_usb_connection(0x046d, 0xc09e) == Connection::wired, "Wired G502 endpoints were missed");
+        check(g502_usb_connection(0x046d, 0xc539) == Connection::wireless &&
+              g502_usb_connection(0x046d, 0xc547) == Connection::wireless, "LIGHTSPEED receivers were missed");
+        check(!g502_usb_connection(0x046d, 0x409f) && !g502_usb_connection(0x1234, 0xc098),
+              "An unrelated USB endpoint was recognized");
+    }});
     tests.push_back({"HID short channel must belong to the same physical interface", [] {
         HidCollection selected{L"long",0x046d,0xc547,0xff00,2,20,20,L"receiver-A"};
         HidCollection same{L"short",0x046d,0xc547,0xff00,1,7,7,L"receiver-A"};
@@ -648,6 +704,26 @@ int main() {
         check(result.state == SaveState::failed && device.writes == 1 && device.reconnects == 1 &&
               device.state.sectors.at(0) == base.sectors.at(0) && backups.saved == base,
               "Failed clone should leave the directory untouched and retain a backup");
+    }});
+    tests.push_back({"append a profile to a short directory with uninitialized sectors", [] {
+        FakeDevice device; FakeBackup backups; ConfigService service(device, backups);
+        auto& directory = device.state.sectors.at(0);
+        std::fill(directory.begin() + 8, directory.end(), 0xff);
+        seal(directory);
+        device.state.sectors.at(3) = Bytes(255, 0);
+        device.state.sectors.at(4) = Bytes(255, 0xff);
+        const auto base = device.state;
+        const auto proof = evidence(base);
+        rejects([&] { service.change_profile(base, proof, 4, 1); });
+        check(device.writes == 0, "A skipped directory entry caused writes");
+        const auto added = service.change_profile(base, proof, 3, 1);
+        check(added.state == SaveState::success && backups.saved == base &&
+              enabled_profiles(device.state) == std::vector<std::uint16_t>{1, 2, 3} &&
+              device.state.sectors.at(3) == base.sectors.at(1) &&
+              device.state.sectors.at(4) == base.sectors.at(4), "Adding a profile did not preserve untouched slots");
+        auto corrupt = device.state;
+        corrupt.sectors.at(3) = Bytes(255, 0);
+        rejects([&] { validate_snapshot(corrupt); }, Errc::unsupported);
     }});
     tests.push_back({"editor draft encodes only changed fields and preserves opaque bindings", [] {
         const auto snapshot = sample();

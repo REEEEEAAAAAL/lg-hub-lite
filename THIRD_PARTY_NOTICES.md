@@ -7,7 +7,11 @@ profile field offsets and CRC convention were checked against libratbag commit
 - https://github.com/libratbag/libratbag/blob/8235b5bb6032dea15901ab58a8218956f4494d08/src/hidpp20.c
 - https://github.com/libratbag/libratbag/blob/8235b5bb6032dea15901ab58a8218956f4494d08/src/hidpp20.h
 - https://github.com/libratbag/libratbag/blob/8235b5bb6032dea15901ab58a8218956f4494d08/src/hidpp-generic.c
-- https://github.com/libratbag/libratbag/blob/8235b5bb6032dea15901ab58a8218956f4494d08/data/devices/logitech-g502-x-wireless.device
+- https://github.com/libratbag/libratbag/tree/8235b5bb6032dea15901ab58a8218956f4494d08/data/devices
+
+The G502 X PLUS Millennium Falcon model IDs were checked against
+https://openlogi.org/hidpp/model-ids . LIGHTSPEED receiver PIDs were checked against
+https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/base_usb.py .
 
 The relevant upstream files carry the following permissive notice. This project
 does not include the libratbag runtime or its macro implementation.

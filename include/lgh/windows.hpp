@@ -9,6 +9,8 @@ struct HidCollection {
     std::wstring interface_id; // 父接口 ID，只用于配对同设备集合；鼠标身份仍由 HID++ 读取。
 };
 std::vector<HidCollection> enumerate_hid();
+/** 识别 G502 的直连 USB 端点和可转发 HID++ 的 LIGHTSPEED/POWERPLAY 接收器。 */
+std::optional<Connection> g502_usb_connection(std::uint16_t vid, std::uint16_t pid);
 std::optional<HidCollection> find_short_collection(const HidCollection&, const std::vector<HidCollection>&);
 std::unique_ptr<Transport> open_hid(const HidCollection&);
 struct BatteryStatus {

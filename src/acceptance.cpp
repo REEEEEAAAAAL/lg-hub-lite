@@ -492,6 +492,9 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
 }
 }
 int run_acceptance(const HidCollection& collection,std::uint8_t index,const Evidence& evidence,const std::filesystem::path& log,unsigned first_case,unsigned last_case) {
+    // 此套用例使用该型号的音量键位置及原始配置，其他型号需要单独的实机步骤。
+    require(g502_model(evidence.wired.identity) == g502_model(0xc098),
+            "此验收流程仅适用于 G502 X LIGHTSPEED", Errc::unsupported);
     Session session(collection,index,evidence,log);
     if(!last_case) last_case=std::max(first_case,functional_cases);
     require(first_case>=1 && first_case<=last_case && last_case<=session.tests.size(),"Invalid acceptance range");

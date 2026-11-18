@@ -4,6 +4,40 @@
 #include <sstream>
 
 namespace lgh {
+namespace {
+// USB / LIGHTSPEED 标识来自 libratbag 的设备表和 OpenLogi 的型号清单。
+constexpr G502Model models[]{
+    {0xc07d, 0, "G502 Proteus Core"},
+    {0xc332, 0, "G502 Proteus Spectrum"},
+    {0xc08b, 0, "G502 HERO"},
+    {0xc08d, 0x407f, "G502 LIGHTSPEED"},
+    {0xc099, 0, "G502 X"},
+    {0xc098, 0x409f, "G502 X LIGHTSPEED"},
+    {0xc095, 0x4099, "G502 X PLUS"},
+    {0xc09e, 0x40b2, "G502 X PLUS Millennium Falcon"},
+};
+}
+
+const G502Model* g502_model(std::uint16_t usb_pid) {
+    const auto found = std::find_if(std::begin(models), std::end(models),
+        [usb_pid](const auto& model) { return model.usb_pid == usb_pid; });
+    return found == std::end(models) ? nullptr : found;
+}
+
+const G502Model* g502_model(const Identity& identity) {
+    if (identity.model_id.size() != 6) return nullptr;
+    const G502Model* found = nullptr;
+    for (std::size_t i = 0; i < identity.model_id.size(); i += 2) {
+        const auto id = be16(identity.model_id, i);
+        for (const auto& model : models) {
+            if (id != model.usb_pid && (!model.wireless_pid || id != model.wireless_pid)) continue;
+            if (found && found != &model) return nullptr;
+            found = &model;
+        }
+    }
+    return found;
+}
+
 std::uint16_t crc16(std::span<const std::uint8_t> data) {
     std::uint16_t crc = 0xffff;
     for (auto byte : data) {
@@ -25,9 +59,8 @@ bool valid_crc(const Bytes& sector) {
 Layout layout(const Snapshot& snapshot) {
     const auto& d = snapshot.caps.descriptor;
     require(d.size() == 16, "Missing onboard memory descriptor", Errc::unsupported);
-    // 本机 G502 X 返回格式 3 / 255 字节；格式 5 沿用相同目标字段布局。
-    // 仍须双连接证据匹配，不能仅凭型号名称开放其他格式。
-    require(d[0] == 1 && (d[1] == 3 || d[1] == 5) && d[2] == 1, "Unknown onboard format; read-only", Errc::unsupported);
+    // 格式 1–5 共用回报率、DPI 和普通层绑定的偏移。其他字段随格式变化，保存时保留原始字节。
+    require(d[0] == 1 && d[1] >= 1 && d[1] <= 5 && d[2] == 1, "Unknown onboard format; read-only", Errc::unsupported);
     const auto size = be16(d, 7);
     require(size == 255 || size == 256, "Unsupported sector length", Errc::unsupported);
     require(d[3] > 0 && d[3] <= 16 && d[5] > 0 && d[5] <= 16 && d[6] > d[3],
@@ -36,10 +69,13 @@ Layout layout(const Snapshot& snapshot) {
 }
 std::vector<std::uint16_t> enabled_profiles(const Snapshot& snapshot) {
     auto l = layout(snapshot);
-    const auto& directory = snapshot.sectors.at(0);
+    const auto found = snapshot.sectors.find(0);
+    require(found != snapshot.sectors.end() && found->second.size() == l.sector_size, "Missing profile directory", Errc::unsupported);
+    const auto& directory = found->second;
     std::vector<std::uint16_t> enabled;
     for (unsigned i = 0; i < l.profiles; ++i) {
         auto address = be16(directory, 4 * i);
+        if (address == 0xffff) return enabled;
         require(address == i + 1, "Unexpected profile directory address", Errc::unsupported);
         require(directory.at(4 * i + 2) <= 1, "Unknown profile enable flag", Errc::unsupported);
         if (directory[4 * i + 2]) enabled.push_back(address);
@@ -47,6 +83,28 @@ std::vector<std::uint16_t> enabled_profiles(const Snapshot& snapshot) {
     require(be16(directory, 4 * l.profiles) == 0xffff, "Missing profile directory terminator", Errc::unsupported);
     return enabled;
 }
+
+void set_profile_enabled(Snapshot& s, std::uint16_t sector, bool enabled) {
+    const auto l = layout(s);
+    require(sector > 0 && sector <= l.profiles, "Invalid profile directory slot");
+    auto& directory = s.sectors.at(0);
+    const auto offset = 4u * (sector - 1u);
+    for (unsigned i = 0; i < offset; i += 4)
+        require(be16(directory, i) != 0xffff, "Only the first unused directory slot can be appended");
+    if (be16(directory, offset) == 0xffff) {
+        require(enabled, "Profile directory slot does not exist");
+        // 固件可在第一个空槽提前结束目录。追加条目后把终止符移到下一项。
+        directory[offset] = 0;
+        directory[offset + 1] = static_cast<std::uint8_t>(sector);
+        directory[offset + 3] = 0;
+        directory[offset + 4] = directory[offset + 5] = 0xff;
+    } else {
+        require(be16(directory, offset) == sector, "Unexpected profile directory address", Errc::unsupported);
+    }
+    directory[offset + 2] = enabled ? 1 : 0;
+    seal(directory);
+}
+
 void validate_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_sector) {
     const auto l = layout(s);
     require(!damaged_sector || (*damaged_sector > 0 && *damaged_sector <= l.profiles), "Invalid damaged sector");
@@ -54,23 +112,31 @@ void validate_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_s
             [](auto b) { return b != 0 && b != 0xff; }), "Missing unique device identity", Errc::unsupported);
     require(s.identity.model_id.size() == 6 && !s.identity.firmware.empty(), "Incomplete device identity", Errc::unsupported);
     // 不能单凭接收器 PID 认可型号；身份由接收器后的 HID++ 设备读取。
-    require(s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless",
-            "This application only supports G502 X LIGHTSPEED", Errc::unsupported);
+    const auto* model = g502_model(s.identity);
+    require(model && (s.connection == Connection::wired || model->wireless_pid),
+            "This application only supports Logitech G502 mice", Errc::unsupported);
     require(s.sectors.size() == static_cast<std::size_t>(l.profiles) + 1, "Incomplete snapshot");
+    const auto enabled = enabled_profiles(s);
+    require(!enabled.empty(), "No enabled onboard profiles", Errc::unsupported);
     for (unsigned i = 0; i <= l.profiles; ++i) {
-        auto found = s.sectors.find(static_cast<std::uint16_t>(i));
+        const auto sector = static_cast<std::uint16_t>(i);
+        auto found = s.sectors.find(sector);
+        require(found != s.sectors.end() && found->second.size() == l.sector_size, "Invalid or missing sector length", Errc::unsupported);
+        const auto& data = found->second;
+        // 未初始化的停用槽位可能整页为 00 或 FF，新增时会先写入有效副本再启用。
+        const bool blank = sector && std::find(enabled.begin(), enabled.end(), sector) == enabled.end() &&
+            (data.front() == 0 || data.front() == 0xff) &&
+            std::all_of(data.begin(), data.end(), [&](auto byte) { return byte == data.front(); });
         // 显式恢复允许目标配置 CRC 已损坏；其身份、长度、目录和其他扇区仍须有效。
-        require(found != s.sectors.end() && found->second.size() == l.sector_size &&
-                ((damaged_sector && *damaged_sector == i) || valid_crc(found->second)),
-                "Invalid or missing sector CRC", Errc::unsupported);
+        require(damaged_sector == sector || valid_crc(data) || blank, "Invalid or missing sector CRC", Errc::unsupported);
     }
-    require(!enabled_profiles(s).empty(), "No enabled onboard profiles", Errc::unsupported);
 }
 bool same_storage(const Snapshot& a, const Snapshot& b) {
     return same_device(a.identity, b.identity) && a.caps == b.caps && a.sectors == b.sectors;
 }
 bool same_device(const Identity& a, const Identity& b) {
-    if (a.name != b.name || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
+    // 不同传输可能上报不同名称。已知 G502 使用原始 model ID 和 unit ID 比对同一只鼠标。
+    if ((a.name != b.name && !g502_model(a)) || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
         a.firmware.empty() || a.firmware.size()!=b.firmware.size() || a.firmware.size()%16) return false;
     for (std::size_t offset=0;offset<a.firmware.size();offset+=16) {
         const auto& x=a.firmware; const auto& y=b.firmware;
@@ -134,12 +200,12 @@ bool supports_dpi(const Capabilities& c, std::uint16_t value) {
     const auto [low, high] = std::minmax_element(c.dpi_values.begin(), c.dpi_values.end());
     return value >= *low && value <= *high && (value - *low) % c.dpi_step == 0;
 }
-/** 能力位对应毫秒周期，界面只列出可由现有 Hz 补丁精确表达的档位。 */
 bool runtime_dpi_matches(const Snapshot& s, std::uint16_t requested, std::uint16_t actual) {
-    // G502 X 的能力列表报告 50 DPI 步长。USB 和 LIGHTSPEED 实测超过 12800 后，
+    // G502 X LIGHTSPEED 的能力列表报告 50 DPI 步长。两种连接实测超过 12800 后，
     // 传感器将 50 结尾的请求向上取整到 100；板载扇区仍逐字节保存原请求。
+    const auto* model = g502_model(s.identity);
     return requested == actual ||
-        ((s.identity.name == "G502 X LIGHTSPEED" || s.identity.name == "G502 X Wireless") &&
+        (model && model->usb_pid == 0xc098 &&
          s.caps.dpi_step == 50 && requested > 12800 && requested % 100 == 50 && actual == requested + 50 &&
          supports_dpi(s.caps, requested) && supports_dpi(s.caps, actual));
 }
@@ -187,8 +253,9 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     auto result = s.sectors.at(patch.sector);
     if (patch.dpi) {
         const auto& dpi = *patch.dpi;
-        require(dpi.default_index < 5 && dpi.shift_index < 5 && dpi.values[dpi.default_index] &&
-                dpi.values[dpi.shift_index], "Default/Shift must reference an enabled DPI slot");
+        require(dpi.default_index < 5 && dpi.values[dpi.default_index] &&
+                (!l.dpi_shift || (dpi.shift_index < 5 && dpi.values[dpi.shift_index])),
+                "Default/Shift must reference an enabled DPI slot");
         require(l.dpi_shift || dpi.shift_index == result[2], "DPI Shift unsupported");
         for (unsigned i = 0; i < 5; ++i) {
             auto value = dpi.values[i];
@@ -223,12 +290,21 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     seal(result);
     return result;
 }
+void validate_captures(const Snapshot& wired, const Snapshot& second) {
+    validate_snapshot(wired);
+    validate_snapshot(second);
+    const auto* model = g502_model(wired.identity);
+    const auto expected = model->wireless_pid ? Connection::wireless : Connection::wired;
+    require(wired.connection == Connection::wired && second.connection == expected,
+            model->wireless_pid ? "Both wired and wireless captures are required" : "Two independent wired captures are required",
+            Errc::unsupported);
+    require(same_storage(wired, second), "Captures differ; repeat stable read-only validation", Errc::unsupported);
+}
+
 void Evidence::validate_for(const Snapshot& current, std::optional<std::uint16_t> damaged_sector) const {
     require(physical_layout_verified, "Physical button layout acceptance is missing", Errc::unsupported);
-    validate_snapshot(wired); validate_snapshot(wireless); validate_snapshot(current, damaged_sector);
-    require(wired.connection == Connection::wired && wireless.connection == Connection::wireless,
-            "Both wired and wireless captures are required", Errc::unsupported);
-    require(same_storage(wired, wireless), "Connection captures differ; repeat stable read-only validation", Errc::unsupported);
+    validate_captures(wired, second);
+    validate_snapshot(current, damaged_sector);
     require(same_device(wired.identity, current.identity) && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
 }
 /** 复用板载编码器判断字段是否合法，用于构建动作选择列表。实际写入另需验收证据。 */

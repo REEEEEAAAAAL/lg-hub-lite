@@ -392,9 +392,13 @@ void check_native_controls() {
     SetWindowSubclass(app.hwnd, forward_editor_commands, 1, reinterpret_cast<DWORD_PTR>(&app));
     app.theme();
     app.create_view();
-    read(app, sample());
     const auto shown = [](HWND child) { return (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0; };
-    check(shown(app.device_value) && !shown(app.control(device_id)), "A single device should show the connection as text");
+    const auto selector = app.control(device_id);
+    app.render();
+    check(shown(selector) && !IsWindowEnabled(selector), "Empty device selector should stay visible");
+    read(app, sample());
+    check(shown(selector) && IsWindowEnabled(selector) && SendMessageW(selector, CB_GETCOUNT, 0, 0) == 1,
+          "A single device should still be selectable from the dropdown");
     const auto hit_center = [&](HWND child) {
         RECT rect{};
         GetClientRect(child, &rect);
@@ -493,7 +497,7 @@ void check_native_controls() {
     check(fully_visible(save) && app.scroll_x > 0 && app.scroll_y > 0, "Save cannot be reached by keyboard");
     SendMessageW(app.hwnd, WM_VSCROLL, SB_TOP, 0);
     SendMessageW(app.hwnd, WM_HSCROLL, SB_LEFT, 0);
-    check(!app.scroll_x && !app.scroll_y && fully_visible(app.device_value), "Scrolling did not return to the connection status");
+    check(!app.scroll_x && !app.scroll_y && fully_visible(app.control(device_id)), "Scrolling did not return to the device selector");
     resize(Window::min_client_width, Window::min_client_height, 144);
     check(!scrollbars() && fully_visible(save), "The compact layout still scrolls or clips Save at its minimum size");
 
@@ -538,11 +542,27 @@ void check_native_controls() {
           first_rate.top - panel.bottom < app.scale(150),
           "Report rate choices should stay compact, centered, and near the page heading");
 
+    app.discard();
     auto other = sample();
     other.connection = Connection::wired;
+    other.identity.name = "G502 HERO Gaming Mouse";
+    other.identity.model_id = {0xc0, 0x8b, 0, 0, 0, 0};
+    other.caps.descriptor[1] = 2;
     complete(app, ReadOutcome{Scan{{target(sample()), target(other)}, false, {}}, proof(sample()), {}});
-    check(shown(app.control(device_id)) && !shown(app.device_value) &&
-          SendMessageW(app.control(device_id), CB_GETCOUNT, 0, 0) == 2, "The selector should appear for multiple devices");
+    check(shown(selector) && SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2, "The selector should list both devices");
+    wchar_t option[128]{};
+    SendMessageW(selector, CB_GETLBTEXT, 1, reinterpret_cast<LPARAM>(option));
+    check(std::wstring_view(option) == L"2. G502 HERO · USB", "Device entry should identify the model and connection");
+    const auto choose_device = [&](int index) {
+        SendMessageW(selector, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+        SendMessageW(app.hwnd, WM_COMMAND, MAKEWPARAM(device_id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(selector));
+    };
+    choose_device(1);
+    check(app.selected == 1 && app.base->snapshot.identity == other.identity, "The selector did not adopt the chosen mouse");
+    SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+    check(!shown(app.mouse_body) && shown(app.control(slot_id)), "The other model should use protocol slots");
+    choose_device(0);
+    SendMessageW(app.control(rate_tab), BM_CLICK, 0, 0);
 
     const auto gear = app.control(settings_id), close = app.control(close_action_id), startup = app.control(startup_id);
     const auto battery = bounds(app.battery_icon);
