@@ -14,16 +14,17 @@ constexpr auto physical = std::to_array<const wchar_t*>({
 constexpr auto modifier_names = std::to_array<const wchar_t*>({
     L"左 Ctrl", L"左 Shift", L"左 Alt", L"左 Win", L"右 Ctrl", L"右 Shift", L"右 Alt", L"右 Win"
 });
-constexpr std::array dpi_colors{RGB(235, 242, 250), RGB(255, 156, 84), RGB(73, 232, 214),
-                                RGB(250, 228, 94), RGB(222, 142, 255)};
+constexpr std::array dpi_colors{RGB(198, 217, 242), RGB(246, 179, 127), RGB(116, 223, 205),
+                                RGB(246, 211, 121), RGB(212, 174, 242)};
 
 // 布局令牌以 96 DPI 逻辑像素定义，主窗口和控件共用。
 constexpr int gutter = 24, inset = 20, gap = 8, row = Window::control_height, quiet_row = 28;
 constexpr int control_radius = 6, surface_radius = 12;
-constexpr int header_divider = 68, nav_top = 136, panel_top = 172, content_top = 245;
+constexpr int header_divider = 72, nav_top = 148, panel_top = 188, content_top = panel_top + 74;
 constexpr int status_top_gap = 8, status_action_gap = 6;
-constexpr int settings_top = 84, startup_top = settings_top + 152;
+constexpr int settings_top = 92, startup_top = settings_top + 142;
 constexpr int settings_notice_top = startup_top + row + gap, settings_notice_height = 22;
+constexpr int rate_tile_height = 64;
 // 下拉框的顺序独立于注册表中用于兼容旧版本的数值。
 constexpr std::array close_actions{CloseAction::ask, CloseAction::tray, CloseAction::exit, CloseAction::taskbar_and_tray};
 
@@ -66,6 +67,7 @@ struct ViewLayout {
     int status_y() const { return actions_y() - status_action_gap - status_height; }
     int footer() const { return status_y() - status_top_gap; }
     int panel_bottom() const { return footer() - gap; }
+    int rates_y() const { return content_top + 12; }
     RECT pixels(const Window& app, int x, int y, int w, int h) const {
         return {app.scale(x - scroll_x), app.scale(y - scroll_y),
                 app.scale(x + w - scroll_x), app.scale(y + h - scroll_y)};
@@ -252,42 +254,54 @@ std::optional<DpiAxis> axis(const Window& app, HWND hwnd) {
     return DpiAxis{double(*low), double(*high), pivot, app.scale(36), int(rect.right) - app.scale(36)};
 }
 
-int track_baseline(const Window& app, HWND hwnd) {
-    RECT rect{};
-    GetClientRect(hwnd, &rect);
-    // 轴下方预留独立的刻度文字区，避免字体或窗口缩放时裁掉数字。
-    return static_cast<int>(rect.bottom) - app.scale(24);
-}
-
 struct DpiMarker { unsigned slot; int x; RECT label; };
 
-/** 相邻或重叠的点保持在同一刻度线上，文字分三行避让，点击文字也能选择档位。 */
+/** 节点保留真实横坐标，档位框按 DPI 从低到高逐级升高。相邻框横向避让，仍可独立点击。 */
 std::vector<DpiMarker> dpi_markers(const Window& app, HWND hwnd, const DpiAxis& track) {
     std::vector<DpiMarker> markers;
     for (unsigned i = 0; i < app.draft->dpi.values.size(); ++i)
         if (const auto value = app.draft->dpi.values[i]) markers.push_back({i, track.to_x(value), {}});
-    std::stable_sort(markers.begin(), markers.end(), [](auto a, auto b) { return a.x < b.x; });
-    std::array<LONG, 3> next_left{};
+    if (markers.empty()) return markers;
+    const auto& values = app.draft->dpi.values;
+    std::stable_sort(markers.begin(), markers.end(), [&](const auto& a, const auto& b) { return values[a.slot] < values[b.slot]; });
     RECT bounds{};
     GetClientRect(hwnd, &bounds);
-    const auto width = app.scale(74), height = app.scale(20);
-    const auto top_padding = std::max<LONG>(app.scale(5), (bounds.bottom - app.scale(92)) / 3);
-    for (auto& marker : markers) {
-        const LONG left = std::clamp<LONG>(marker.x - width / 2, 0, std::max(0L, bounds.right - width));
-        auto row = std::find_if(next_left.begin(), next_left.end(), [left](auto end) { return end <= left; });
-        if (row == next_left.end()) row = std::min_element(next_left.begin(), next_left.end());
-        const auto top = top_padding + static_cast<LONG>(row - next_left.begin()) * height;
-        marker.label = {std::max(left, *row), top, std::max(left, *row) + width, top + height};
-        *row = marker.label.right;
-    }
-    next_left.fill(bounds.right);
-    for (auto it = markers.rbegin(); it != markers.rend(); ++it) {
-        auto& label = it->label;
-        auto& edge = next_left.at(static_cast<std::size_t>((label.top - top_padding) / height));
-        if (label.right > edge) OffsetRect(&label, edge - label.right, 0);
-        edge = label.left;
+    const auto width = app.scale(80), height = app.scale(22);
+    const auto baseline = app.dpi_axis_y;
+    const auto near_top = baseline - app.scale(17) - height;
+    const auto rise = std::max(0, near_top - app.scale(10));
+    LONG next_left = app.scale(4);
+    const int count = static_cast<int>(markers.size()), pitch = width + app.scale(4);
+    if (near_top < 0 || bounds.right < next_left + count * pitch) return {};
+    for (int i = 0; i < count; ++i) {
+        auto& marker = markers[static_cast<std::size_t>(i)];
+        // 为右侧剩余框预留宽度，多个档位重合在端点时也不会超出画布。
+        const auto limit = bounds.right - app.scale(4) - width - (count - i - 1) * pitch;
+        const LONG left = std::clamp<LONG>(marker.x - width / 2, next_left, limit);
+        const auto top = near_top - (count == 1 ? 0 : MulDiv(i, rise, count - 1));
+        marker.label = {left, top, left + width, top + height};
+        next_left = left + pitch;
     }
     return markers;
+}
+
+/** 标签和圆点共用命中区域；圆点重合时优先响应位于最上层的编辑档位。 */
+std::optional<DpiMarker> marker_at(const Window& app, HWND canvas, POINT point) {
+    const auto track = axis(app, canvas);
+    if (!track) return {};
+    const auto markers = dpi_markers(app, canvas, *track);
+    auto best = app.scale(13);
+    std::optional<DpiMarker> hit;
+    const auto near_axis = std::abs(point.y - app.dpi_axis_y) <= app.scale(10);
+    for (const auto& candidate : markers) {
+        if (PtInRect(&candidate.label, point)) return candidate;
+        const auto distance = std::abs(static_cast<int>(point.x) - candidate.x);
+        if (near_axis && (distance < best || (distance == best && candidate.slot == app.marker))) {
+            hit = candidate;
+            best = distance;
+        }
+    }
+    return hit;
 }
 
 void fill(HDC dc, RECT rect, COLORREF color) {
@@ -309,6 +323,25 @@ void rounded(HDC dc, RECT rect, int radius, COLORREF background, COLORREF border
     RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius * 2, radius * 2);
     SelectObject(dc, old_pen);
     SelectObject(dc, old_brush);
+}
+
+/** 按现有表面色混合单像素明暗边，不需要位图、模糊滤镜或持续重绘。 */
+COLORREF mix(COLORREF base, COLORREF tint, int percent) {
+    const auto channel = [percent](int a, int b) { return (a * (100 - percent) + b * percent) / 100; };
+    return RGB(channel(GetRValue(base), GetRValue(tint)), channel(GetGValue(base), GetGValue(tint)),
+               channel(GetBValue(base), GetBValue(tint)));
+}
+
+/** 按钮上沿受光，输入槽和按下态反向受光。高对比度下只保留系统色描边。 */
+void relief(HDC dc, RECT box, int radius, COLORREF face, COLORREF border,
+            const Window::Palette& palette, bool inset_face = false) {
+    rounded(dc, box, radius, face, border);
+    if (palette.high_contrast || box.right - box.left <= 2 * radius) return;
+    const auto light = mix(face, palette.text, 13), shade = mix(face, RGB(0, 0, 0), 35);
+    const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
+    line(dc, box.left + radius, box.top + 1, box.right - radius, box.top + 1, inset_face ? shade : light);
+    line(dc, box.left + radius, box.bottom - 2, box.right - radius, box.bottom - 2, inset_face ? light : shade);
+    SelectObject(dc, pen);
 }
 
 /** 仅在指针进入或离开时刷新状态。按钮按下、原生焦点及组合框交互仍由 Win32 管理。 */
@@ -333,8 +366,9 @@ LRESULT CALLBACK button_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
 
 /** 自绘复选框使用现有主题，选中状态和键盘操作由原生 Button 维护。 */
 LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR owner, DWORD_PTR context) {
-    const auto& app = *reinterpret_cast<const Window*>(owner);
+    auto& app = *reinterpret_cast<Window*>(owner);
     const auto& palette = *reinterpret_cast<const Window::Palette*>(context);
+    track_hover(app, hwnd, message);
     if (message == WM_ERASEBKGND) return 1;
     if (message == WM_PAINT) {
         PAINTSTRUCT paint{};
@@ -347,13 +381,13 @@ LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT
         const int size = app.scale(16);
         const auto top = (area.bottom - size) / 2;
         const RECT box{0, top, size, top + size};
-        fill(dc, box, checked ? palette.accent_bg : palette.field);
-        SetDCBrushColor(dc, checked ? palette.accent : palette.border);
-        FrameRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const bool hot = enabled && app.hovered == hwnd;
+        rounded(dc, box, app.scale(3), checked ? palette.accent : hot ? palette.hover : palette.field,
+                !enabled ? palette.divider : checked || hot ? palette.accent : palette.border);
         if (checked) {
             const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-            line(dc, app.scale(3), top + app.scale(8), app.scale(7), top + app.scale(12), palette.accent);
-            line(dc, app.scale(7), top + app.scale(12), app.scale(13), top + app.scale(4), palette.accent);
+            line(dc, app.scale(3), top + app.scale(8), app.scale(7), top + app.scale(12), palette.on_accent);
+            line(dc, app.scale(7), top + app.scale(12), app.scale(13), top + app.scale(4), palette.on_accent);
             SelectObject(dc, pen);
         }
         wchar_t label[64]{};
@@ -400,7 +434,8 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
         const auto surface = in_panel ? color.panel : color.bg;
         const auto face = read_only ? color.read_only : !enabled ? surface : app.hovered == hwnd ? color.hover : color.field;
         fill(dc, rect, surface);
-        rounded(dc, rect, app.scale(control_radius), face, focused ? color.accent : enabled ? color.border : color.divider);
+        relief(dc, rect, app.scale(control_radius), face,
+               focused ? color.accent : enabled ? color.border : color.divider, color, true);
         DRAWITEMSTRUCT item{};
         item.CtlType = ODT_COMBOBOX;
         item.CtlID = id;
@@ -432,13 +467,20 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
     return result;
 }
 
-/** 先由原生 EDIT 处理鼠标定位和选区，再预览所点的档位。 */
+void caret_to_end(HWND edit) {
+    const auto end = GetWindowTextLengthW(edit);
+    SendMessageW(edit, EM_SETSEL, static_cast<WPARAM>(end), end);
+}
+
+/** 首次点入档位从末尾编辑，再次点击同一输入框仍可在数字中定位光标。 */
 LRESULT CALLBACK dpi_edit_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
+    const bool entering = message == WM_LBUTTONDOWN && GetFocus() != hwnd;
     const auto result = DefSubclassProc(hwnd, message, w, l);
     if (message == WM_LBUTTONDOWN) {
         auto& app = *reinterpret_cast<Window*>(context);
         const auto index = static_cast<unsigned>(GetDlgCtrlID(hwnd) - dpi_value_first);
         if (app.can_edit_dpi() && app.dpi_valid[index]) app.select_dpi(index, app.draft->dpi.values[index], false);
+        if (entering) caret_to_end(hwnd);
     }
     return result;
 }
@@ -465,11 +507,11 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
             const auto border = !app.dpi_valid[index] ? app.color.warning :
                 focused ? app.color.accent : read_only ? app.color.divider : app.color.border;
             fill(dc, rect, app.color.panel);
-            rounded(dc, rect, app.scale(control_radius), read_only ? app.color.read_only : app.color.field, border);
+            relief(dc, rect, app.scale(control_radius), read_only ? app.color.read_only : app.color.field,
+                   border, app.color, true);
             if (focused) {
-                InflateRect(&rect, -app.scale(2), -app.scale(2));
-                SetDCBrushColor(dc, app.color.accent);
-                FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                fill(dc, {rect.left + app.scale(control_radius), rect.bottom - app.scale(3),
+                          rect.right - app.scale(control_radius), rect.bottom - 1}, border);
             }
         }
         EndPaint(hwnd, &paint);
@@ -482,36 +524,30 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
     }
     if (message == WM_LBUTTONDOWN && kind >= 3 && kind < 8) {
         const auto edit = app.control(dpi_value_first + static_cast<int>(kind - 3));
-        if (IsWindowEnabled(edit)) SetFocus(edit);
+        if (IsWindowEnabled(edit)) { SetFocus(edit); caret_to_end(edit); }
         return 0;
     }
     if (kind == 1 && app.draft) {
+        if (message == WM_SETCURSOR && app.can_edit_dpi()) {
+            POINT point{};
+            GetCursorPos(&point);
+            ScreenToClient(hwnd, &point);
+            if (app.dragging >= 0 || marker_at(app, hwnd, point)) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+        }
         if (message == WM_LBUTTONDOWN && app.can_edit_dpi()) {
-            if (const auto track = axis(app, hwnd)) {
-                const POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-                const auto markers = dpi_markers(app, hwnd, *track);
-                const DpiMarker* hit = nullptr;
-                auto best = app.scale(13);
-                for (const auto& marker : markers) {
-                    if (PtInRect(&marker.label, point)) {
-                        hit = &marker;
-                        break;
-                    }
-                    const auto distance = std::abs(static_cast<int>(point.x) - marker.x);
-                    if (std::abs(point.y - track_baseline(app, hwnd)) <= app.scale(9) &&
-                        (distance < best || (distance == best && marker.slot == app.marker))) {
-                        hit = &marker;
-                        best = distance;
-                    }
-                }
-                if (hit) {
-                    app.dragging = static_cast<int>(hit->slot);
-                    app.drag_offset = static_cast<int>(point.x) - hit->x;
-                    app.drag_origin = static_cast<int>(point.x);
-                    SetCapture(hwnd);
-                    app.select_dpi(hit->slot, app.draft->dpi.values[hit->slot]);
-                    SetFocus(app.control(dpi_value_first + static_cast<int>(hit->slot)));
-                }
+            const POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            if (const auto hit = marker_at(app, hwnd, point)) {
+                app.dragging = static_cast<int>(hit->slot);
+                app.drag_offset = static_cast<int>(point.x) - hit->x;
+                app.drag_origin = static_cast<int>(point.x);
+                SetCapture(hwnd);
+                app.select_dpi(hit->slot, app.draft->dpi.values[hit->slot]);
+                const auto edit = app.control(dpi_value_first + app.dragging);
+                SetFocus(edit);
+                caret_to_end(edit);
             }
             return 0;
         }
@@ -525,7 +561,10 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
                 }
                 app.drag_origin = x;
             }
-            if (message == WM_LBUTTONUP) ReleaseCapture();
+            if (message == WM_LBUTTONUP) {
+                caret_to_end(app.control(dpi_value_first + app.dragging));
+                ReleaseCapture();
+            }
             return 0;
         }
         if (message == WM_CAPTURECHANGED) app.dragging = -1;
@@ -554,12 +593,12 @@ void Window::theme() {
                  .accent_bg = surface, .hover = surface, .pressed = surface, .warning = text, .ok = text,
                  .high_contrast = true};
     } else {
-        color = {.bg = RGB(19, 24, 32), .panel = RGB(27, 34, 45), .plot = RGB(20, 27, 37), .field = RGB(35, 44, 57),
-                 .read_only = RGB(29, 37, 49), .border = RGB(109, 126, 148), .divider = RGB(58, 71, 89), .text = RGB(233, 240, 249),
-                 .secondary = RGB(176, 191, 211), .disabled = RGB(137, 153, 175),
-                 .accent = RGB(145, 224, 236), .on_accent = RGB(16, 37, 44), .accent_bg = RGB(31, 58, 68),
-                 .hover = RGB(46, 59, 76), .pressed = RGB(52, 69, 89),
-                 .warning = RGB(255, 201, 137), .ok = RGB(158, 221, 189), .high_contrast = false};
+        color = {.bg = RGB(23, 27, 32), .panel = RGB(34, 40, 47), .plot = RGB(24, 30, 36), .field = RGB(41, 49, 57),
+                 .read_only = RGB(32, 38, 45), .border = RGB(91, 107, 119), .divider = RGB(62, 73, 82), .text = RGB(237, 241, 244),
+                 .secondary = RGB(181, 193, 202), .disabled = RGB(137, 148, 158),
+                 .accent = RGB(125, 223, 204), .on_accent = RGB(16, 42, 38), .accent_bg = RGB(37, 65, 62),
+                 .hover = RGB(53, 64, 72), .pressed = RGB(29, 36, 42),
+                 .warning = RGB(246, 197, 127), .ok = RGB(163, 215, 184), .high_contrast = false};
     }
     const BOOL dark = !high_contrast;
     const COLORREF caption = high_contrast ? DWMWA_COLOR_DEFAULT : color.bg;
@@ -580,6 +619,10 @@ void Window::style_checkbox(HWND checkbox, const Palette& palette) {
                       reinterpret_cast<DWORD_PTR>(&palette));
 }
 
+void Window::style_button(HWND button) {
+    SetWindowSubclass(button, button_proc, 1, reinterpret_cast<DWORD_PTR>(this));
+}
+
 void Window::create_view() {
     auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id = 0) {
         auto child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0, 0, 0, hwnd,
@@ -591,7 +634,7 @@ void Window::create_view() {
     auto label = [&](const wchar_t* text) { return make(L"STATIC", text, SS_LEFT | SS_NOPREFIX); };
     auto button = [&](int id, const wchar_t* text) {
         auto child = make(L"BUTTON", text, WS_TABSTOP | BS_OWNERDRAW, id);
-        SetWindowSubclass(child, button_proc, 1, reinterpret_cast<DWORD_PTR>(this));
+        style_button(child);
         return child;
     };
     auto dropdown = [&](int id) {
@@ -669,7 +712,7 @@ void Window::create_view() {
     button(restore_id, L"恢复备份");
     button(save_id, L"保存到鼠标");
     button(settings_back_id, L"返回鼠标配置");
-    close_label = label(L"点击关闭按钮时");
+    close_label = make(L"STATIC", L"关闭主窗口时", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
     combo(dropdown(close_action_id),
           {L"每次询问", L"隐藏到系统托盘", L"退出程序", L"最小化到任务栏并保留托盘图标"}, 0);
     const auto startup = make(L"BUTTON", L"登录 Windows 时自动启动", WS_TABSTOP | BS_AUTOCHECKBOX, startup_id);
@@ -731,41 +774,47 @@ void Window::layout_view() {
     auto move = [&](int id, int x, int y, int w, int h = row) { position(control(id), x, y, w, h); };
     const int inner = view.inner_left(), content_width = view.inner_width();
 
-    position(title, view.left, 5, view.right - view.left - 136, 36);
-    position(summary, view.left, 41, view.right - view.left - 48, 22);
-    position(battery, view.right - 142, 10, 104, 28);
-    position(battery_icon, view.right - 30, 10, 24, 28);
-    move(settings_id, view.right - 36, 37, 36, 30);
-    constexpr int profile_width = 148, activate_width = 126, evidence_width = 142;
+    position(title, view.left, 7, view.right - view.left - 146, 36);
+    position(summary, view.left, 44, view.right - view.left - 48, 22);
+    position(battery, view.right - 142, 12, 104, 28);
+    position(battery_icon, view.right - 30, 12, 24, 28);
+    move(settings_id, view.right - 36, 40, 36, 30);
+    const bool compact = content_width < 740;
+    constexpr int profile_width = 145, activate_width = 122, evidence_width = 142;
     const int evidence_x = view.right - evidence_width;
-    const int activate_x = evidence_x - gap - activate_width;
+    // 窄窗将验收入口移至导航末端，收起的组合框仍能完整显示设备名和配置状态。
+    const int activate_x = (compact ? view.right : evidence_x - gap) - activate_width;
     const int profile_x = activate_x - gap - profile_width;
     const int device_width = profile_x - view.left - gap;
-    position(device_label, view.left, 78, device_width, 18);
-    position(profile_label, profile_x, 78, profile_width, 18);
-    move(device_id, view.left, 98, device_width, 225);
+    position(device_label, view.left, 82, device_width, 18);
+    position(profile_label, profile_x, 82, profile_width, 18);
+    move(device_id, view.left, 102, device_width, 225);
     // 收起时与配置控件共用一行，展开时为完整型号和连接方式留出空间。
     SendMessageW(control(device_id), CB_SETDROPPEDWIDTH, scale(410), 0);
-    move(profile_id, profile_x, 98, profile_width, 215);
-    move(activate_id, activate_x, 98, activate_width);
-    move(evidence_id, evidence_x, 98, evidence_width);
+    move(profile_id, profile_x, 102, profile_width, 215);
+    move(activate_id, activate_x, 102, activate_width);
+    move(evidence_id, evidence_x, compact ? nav_top : 102, evidence_width, compact ? 31 : row);
     for (int i = 0; i < 3; ++i)
-        move(dpi_tab + i, view.left + i * (110 + gap), nav_top, 110, panel_top - nav_top);
-    position(page_title, inner, showing_settings ? settings_top + 20 : 186,
+        move(dpi_tab + i, view.left + i * (108 + 4), nav_top, 108, 31);
+    position(page_title, inner, showing_settings ? settings_top + 20 : panel_top + 14,
              showing_settings ? content_width - 150 : content_width, 28);
     move(settings_back_id, view.right - inset - 126, settings_top + 16, 126);
-    position(close_label, inner, settings_top + 70, 316, 22);
-    move(close_action_id, inner, settings_top + 96, 316, 188);
-    move(startup_id, inner, startup_top, 316);
+    position(close_label, inner, settings_top + 76, content_width - 328, row);
+    move(close_action_id, inner + content_width - 316, settings_top + 76, 316, 188);
+    move(startup_id, inner, startup_top, content_width);
     position(settings_notice, inner, settings_notice_top, content_width, settings_notice_height);
-    position(page_hint, inner, 216, content_width, 22);
+    position(page_hint, inner, panel_top + 44, content_width, 22);
 
     const int extra = view.bottom - min_client_height;
     const int options_y = view.panel_bottom() - inset - row;
     const int fields_y = options_y - row - (14 + std::min(extra / 7, 56));
     const int labels_y = fields_y - 22 - std::min(extra / 18, 18);
-    const int chart_y = content_top + std::min(extra / 7, 44);
-    const int chart_bottom = labels_y - (16 + std::min(extra / 7, 56));
+    const int chart_y = content_top;
+    // 将刻度读数与档位名称之间的留白平分到边框内外，缩放时保留节点和引线的空间。
+    const int chart_gap = 8 + std::min(extra / 20, 14);
+    const int chart_bottom = labels_y - chart_gap;
+    constexpr int tick_caption_bottom = 27; // 从轴线到刻度读数区域底部的逻辑像素。
+    dpi_axis_y = scale(chart_bottom - chart_y - chart_gap - tick_caption_bottom);
     position(dpi_track, inner, chart_y, content_width, chart_bottom - chart_y);
 
     const int field_total = content_width - 4 * gap;
@@ -840,7 +889,8 @@ void Window::layout_view() {
     const int column_gap = mapping_width >= 800 ? 24 : 16;
     const int editor_width = has_diagram ? mapping_width - diagram_width - column_gap : std::min(460, content_width);
     const int editor_x = has_diagram ? mapping_x + diagram_width + column_gap : inner + (content_width - editor_width) / 2;
-    const int editor_y = has_diagram ? diagram_y + (mapping_height - editor_height) / 2 : content_top + std::min(extra / 8, 32);
+    const int form_offset = std::min((mapping_height - 138 - editor_gap) / 2, mapping_height - editor_height);
+    const int editor_y = has_diagram ? diagram_y + form_offset : content_top + std::min(extra / 8, 32);
     move(slot_id, editor_x, editor_y, editor_width, 250);
     position(mapping_current, editor_x, editor_y + 40 + editor_gap, editor_width, 34);
     move(action_id, editor_x, editor_y + 76 + editor_gap, editor_width, 250);
@@ -854,9 +904,9 @@ void Window::layout_view() {
              modifier_total * (column + 1) / 4 - modifier_total * column / 4, quiet_row);
     }
 
-    const int rates_y = content_top + std::min(extra / 6, 44);
+    const int rates_y = view.rates_y();
     const int count = static_cast<int>(rates.size());
-    const int rate_gap = 12, rate_height = 56, preferred_rate_width = 152;
+    const int rate_gap = 10, preferred_rate_width = 172;
     const int group_width = count > 0 ?
         std::min(content_width, count * preferred_rate_width + (count - 1) * rate_gap) : content_width;
     const int group_x = inner + (content_width - group_width) / 2;
@@ -866,7 +916,7 @@ void Window::layout_view() {
         const int total = group_width - rate_gap * (count - 1);
         for (int i = 0; i < count; ++i)
             move(rate_first + i, group_x + rate_gap * i + total * i / count, rates_y + 34,
-                 total * (i + 1) / count - total * i / count, rate_height);
+                 total * (i + 1) / count - total * i / count, rate_tile_height);
     }
     position(message, view.left, view.status_y(), view.right - view.left, view.status_height);
     const int actions_y = view.actions_y();
@@ -899,10 +949,23 @@ void Window::paint_background(HDC dc) const {
     // 错误提示可见时才延伸设置面板，底部留白跟随最后一项。
     const bool notice_visible = showing_settings && (GetWindowLongPtrW(settings_notice, GWL_STYLE) & WS_VISIBLE);
     const int settings_bottom = (notice_visible ? settings_notice_top + settings_notice_height : startup_top + row) + inset;
-    const int bottom = showing_settings ? settings_bottom : view.panel_bottom();
-    rounded(dc, view.pixels(*this, view.left, top, width, bottom - top), scale(surface_radius), color.panel, color.divider);
+    int bottom = showing_settings ? settings_bottom : view.panel_bottom();
+    if (!showing_settings && !draft) bottom = content_top + gap;
+    else if (!showing_settings && page == Page::rate)
+        bottom = view.rates_y() + (rates.empty() ? 24 : 34 + rate_tile_height) + inset;
+    const auto panel = view.pixels(*this, view.left, top, width, bottom - top);
+    if (!color.high_contrast) {
+        auto shadow = panel;
+        OffsetRect(&shadow, 0, scale(2));
+        const auto shade = mix(color.bg, RGB(0, 0, 0), 28);
+        rounded(dc, shadow, scale(surface_radius), shade, shade);
+    }
+    relief(dc, panel, scale(surface_radius), color.panel, color.divider, color);
     fill(dc, view.pixels(*this, view.left, header_divider, width, 1), color.divider);
-    if (!showing_settings) fill(dc, view.pixels(*this, view.left, view.footer(), width, 1), color.divider);
+    if (showing_settings) {
+        for (const auto y : {settings_top + 61, startup_top - 14})
+            fill(dc, view.pixels(*this, view.inner_left(), y, view.inner_width(), 1), color.divider);
+    } else fill(dc, view.pixels(*this, view.left, view.footer(), width, 1), color.divider);
 }
 
 /** 滚动位置使用逻辑像素，调整窗口或切换缩放比例时保持相同的可见内容。 */
@@ -963,10 +1026,11 @@ void Window::render_status() {
         const auto restriction = access_issue();
         status_warning |= !validation.empty() || (!restriction.empty() && backend.writes_enabled());
         if (dirty()) {
-            if (!text.empty()) text += L"   ·   ";
-            text += L"有未保存的修改";
+            if (tone == Tone::clean) text.clear();
+            std::wstring change = L"草稿未保存";
             if (base && (sector != base->snapshot.active_sector || base->snapshot.mode != 1))
-                text += L"，保存将启用配置 " + std::to_wstring(sector);
+                change += L"，保存将启用配置 " + std::to_wstring(sector);
+            text = text.empty() ? change : change + L"   ·   " + text;
         }
         const auto& detail = validation.empty() ? restriction : validation;
         if (!detail.empty()) {
@@ -990,6 +1054,7 @@ void Window::render_status() {
  * 更新原生控件也可能触发编辑通知，rendering 在刷新期间阻断这些通知进入草稿。
  */
 void Window::render() {
+    update_tray_tip();
     if (!title) return;
     rendering = true;
     const bool working = busy && !checking_profile;
@@ -1054,7 +1119,10 @@ void Window::render() {
         put(settings_notice, settings_error.empty() && !startup_enabled ?
             L"无法读取 Windows 启动项。" : settings_error);
     }
-    for (auto p : profiles) profile_names.push_back(L"配置 " + std::to_wstring(p));
+    for (auto p : profiles) {
+        const bool active = live && live->mode == 1 && p == live->active_sector;
+        profile_names.push_back(L"配置 " + std::to_wstring(p) + (active ? L" · 生效" : L""));
+    }
     if (draft && issue.empty()) {
         if (unused_profile()) profile_names.emplace_back(L"新增配置…");
         if (profiles.size() > 1) profile_names.emplace_back(L"删除配置…");
@@ -1074,10 +1142,11 @@ void Window::render() {
         put(page_hint, working ? L"正在读取板载配置……" : !base ? L"连接或唤醒鼠标后，点击「重新读取」。" :
             L"读取有效的板载配置后，即可查看此页设置。");
     } else if (show_dpi) {
-        std::wstring hint = live_preview && !unverified_preview ? L"下划线标出正在试用的档位。保存后应用选中的档位。" :
-                            L"点击刻度圆点或数值框试用档位。拖动圆点或输入数值可调整 DPI。";
+        std::wstring hint = L"拖动节点或输入数值可调整档位。保存后写入板载配置。";
         if (base->snapshot.caps.dpi_values.empty()) hint = L"设备没有报告可用的 DPI 能力。";
+        else if (!backend.writes_enabled()) hint = L"查看各档灵敏度、默认档位和 Shift 档位。";
         else if (preview_blocked) hint = L"实时试用暂不可用。重新读取后可再试。";
+        else if (issue.empty()) hint = L"点击档位可实时试用。拖动节点或输入数值可调整 DPI。";
         put(page_hint, hint);
     } else if (show_mapping) {
         put(page_hint, known_diagram(*this) ? L"选择实物图上的按键，或从列表选择按键。" : L"从列表选择板载按键槽位。");
@@ -1101,8 +1170,8 @@ void Window::render() {
         const bool enabled = draft->dpi.values[i] != 0;
         const auto index = std::to_wstring(i + 1);
         put(dpi_labels[i], L"第 " + index + L" 档");
-        put(dpi_states[i], !dpi_valid[i] ? L"· 无效" : applied == i ? (live_preview ? L"· 预览" : L"· 生效") :
-            draft->active_dpi == i ? L"· 待应用" : L"");
+        put(dpi_states[i], !dpi_valid[i] ? L"· 无效" : !enabled ? L"· 已禁用" :
+            applied == i ? (live_preview ? L"· 试用" : L"· 生效") : draft->active_dpi == i ? L"· 待应用" : L"");
         put(control(edit_id), dpi_text[i]);
         put(control(toggle_id), enabled ? L"禁用" : L"启用");
         SendMessageW(control(edit_id), EM_SETREADONLY, !can_dpi, 0);
@@ -1111,9 +1180,9 @@ void Window::render() {
         enable(toggle_id, can_dpi);
         if (!enabled) continue;
         const auto item = static_cast<int>(dpi_slots.size());
-        const auto text = L"第 " + index + L" 档";
+        const auto text = L"第 " + index + L" 档  /  " + std::to_wstring(draft->dpi.values[i]) + L" DPI";
         defaults.push_back(L"默认档位   ·   " + text);
-        shifts.push_back(L"Shift 键效果   ·   " + text);
+        shifts.push_back(L"Shift 档位   ·   " + text);
         dpi_slots.push_back(static_cast<std::uint8_t>(i));
         if (draft->dpi.default_index == i) selected_default = item;
         if (draft->dpi.shift_index == i) selected_shift = item;
@@ -1198,8 +1267,8 @@ void Window::render() {
         relayout = true;
     }
     visibility(rate_current, show_rate && draft);
-    if (draft) put(rate_current, L"配置 " + std::to_wstring(sector) + L"   ·   " + format_rate(draft->rate_hz) +
-        (draft->rate_hz != draft->original.rate_hz ? L"（草稿，设备值 " + format_rate(draft->original.rate_hz) + L"）" :
+    if (draft) put(rate_current, L"配置 " + std::to_wstring(sector) + L" 已存   " + format_rate(draft->original.rate_hz) +
+        (draft->rate_hz != draft->original.rate_hz ? L"     /     草稿   " + format_rate(draft->rate_hz) :
          rates.empty() ? L"（设备未报告可选档位）" : L""));
     for (int i = 0; i < 6; ++i) {
         const auto index = static_cast<std::size_t>(i);
@@ -1383,6 +1452,7 @@ void Window::input(int id, int notification) {
 
 /** 标尺与档位控件共用颜色，高对比度主题沿用系统文本色。 */
 COLORREF Window::dpi_tint(unsigned index) const {
+    if (draft && !draft->dpi.values.at(index)) return color.disabled;
     return color.high_contrast ? color.text : dpi_colors.at(index);
 }
 
@@ -1400,7 +1470,7 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     const bool tab = button && id >= dpi_tab && id <= rate_tab;
     const bool gear = button && id == settings_id;
     const bool in_panel = button && id >= top_view_id && !gear;
-    const bool rate = button && id >= rate_first;
+    const bool rate = button && id >= rate_first && id < rate_first + static_cast<int>(rates.size());
     const bool hot = !disabled && item.hwndItem == hovered;
     const bool pressed = button && !disabled && (item.itemState & ODS_SELECTED);
     const bool focused = (item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS;
@@ -1457,42 +1527,33 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         Ellipse(dc, x - hole, y - hole, x + hole, y + hole);
         SelectObject(dc, brush);
         SelectObject(dc, pen);
-    } else if (view_switch) {
+    } else if (view_switch || tab) {
         fill(dc, rect, surface);
-        if (hot || pressed) rounded(dc, rect, scale(control_radius), pressed ? palette.pressed : palette.hover, palette.divider);
-        foreground = selected_item && !palette.high_contrast ? palette.accent : palette.secondary;
-        if (selected_item)
-            fill(dc, {rect.left + scale(24), rect.bottom - scale(2), rect.right - scale(24), rect.bottom}, palette.accent);
-    } else if (tab) {
-        fill(dc, rect, surface);
-        auto face = rect;
-        face.bottom -= scale(3);
-        if (hot || pressed) rounded(dc, face, scale(control_radius),
-            pressed ? palette.pressed : palette.hover, palette.divider);
-        if (selected_item) {
-            fill(dc, {rect.left + scale(12), rect.bottom - scale(3), rect.right - scale(12), rect.bottom}, palette.accent);
-            foreground = palette.high_contrast ? palette.text : palette.accent;
-        } else if (!hot) foreground = palette.secondary;
+        if (selected_item || hot || pressed) {
+            const auto face = selected_item ? (palette.high_contrast ? palette.accent : palette.accent_bg) :
+                              pressed ? palette.pressed : palette.hover;
+            rounded(dc, rect, scale(control_radius), face, selected_item ?
+                    (palette.high_contrast ? palette.accent : mix(face, palette.accent, 35)) : palette.divider);
+        }
+        foreground = selected_item ? (palette.high_contrast ? palette.on_accent : palette.accent) :
+                     hot ? palette.text : palette.secondary;
     } else if (button) {
         fill(dc, rect, surface);
-        const auto face = primary || (selected_item && !disabled && palette.high_contrast) ? palette.accent :
+        const auto primary_face = palette.high_contrast ? palette.accent :
+            pressed ? mix(palette.accent, palette.on_accent, 17) : hot ? mix(palette.accent, palette.text, 15) : palette.accent;
+        const auto face = primary ? primary_face : (selected_item && !disabled && palette.high_contrast) ? palette.accent :
             disabled ? save && save_ready ? palette.read_only : surface :
             pressed ? palette.pressed : selected_item ? palette.accent_bg : hot ? palette.hover :
             dpi_toggle ? palette.read_only : palette.field;
         const auto border = primary && pressed ? palette.on_accent :
             primary && hot ? palette.text : primary || selected_item || focused || (hot && palette.high_contrast) ? palette.accent :
-            (disabled && !(save && save_ready)) || (dpi_toggle && !hot && !pressed) ? palette.divider : palette.border;
-        rounded(dc, rect, scale(control_radius), face, border);
+            hot ? palette.secondary : disabled || dpi_toggle || diagram_label ? palette.divider : palette.border;
+        if (disabled || diagram_label || dpi_toggle)
+            rounded(dc, rect, scale(control_radius), face, border);
+        else relief(dc, rect, scale(control_radius), face, border, palette, pressed);
         if (primary || (selected_item && !disabled && palette.high_contrast)) foreground = palette.on_accent;
         else if (selected_item && !disabled) foreground = palette.accent;
-        if (!disabled && dpi_toggle) {
-            const auto tint = dpi_tint(static_cast<unsigned>(id - dpi_enable_first));
-            // 次要操作沿用档位色相，待指针进入或获取焦点时恢复原色。
-            const auto quiet = [](int value, int base) { return (value * 3 + base) / 4; };
-            foreground = hot || pressed || focused || palette.high_contrast ? tint :
-                RGB(quiet(GetRValue(tint), GetRValue(face)), quiet(GetGValue(tint), GetGValue(face)),
-                    quiet(GetBValue(tint), GetBValue(face)));
-        }
+        if (!disabled && dpi_toggle) foreground = hot || focused ? palette.text : palette.secondary;
     } else if (!closed_combo) {
         fill(dc, rect, selected_item ? palette.accent : palette.field);
         if (selected_item) foreground = palette.on_accent;
@@ -1505,7 +1566,22 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     const auto old_font = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
     auto text_rect = rect;
     InflateRect(&text_rect, -scale(button ? 3 : 10), -scale(2));
-    if (!gear)
+    if (rate) {
+        const auto hz = rates.at(static_cast<std::size_t>(id - rate_first));
+        const auto mid = (rect.top + rect.bottom) / 2;
+        text_rect.bottom = mid + scale(4);
+        DrawTextW(dc, label.c_str(), -1, &text_rect, DT_SINGLELINE | DT_CENTER | DT_BOTTOM | DT_NOPREFIX);
+        text_rect.top = mid + scale(5);
+        text_rect.bottom = rect.bottom;
+        SelectObject(dc, small_font);
+        SetTextColor(dc, selected_item && !disabled ? foreground : disabled ? palette.disabled : palette.secondary);
+        const auto period = std::to_wstring(1000 / hz) + L" ms";
+        DrawTextW(dc, period.c_str(), -1, &text_rect, DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
+        // 选中的周期另有短线标识，只读或系统高对比度下也可辨认。
+        if (selected_item)
+            fill(dc, {rect.left + scale(12), rect.bottom - scale(3), rect.right - scale(12), rect.bottom - scale(1)},
+                 disabled && palette.high_contrast ? palette.text : palette.accent);
+    } else if (!gear)
         DrawTextW(dc, label.c_str(), -1, &text_rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX |
                   (button ? DT_CENTER : DT_LEFT));
     if (focused) {
@@ -1516,33 +1592,43 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     SelectObject(dc, old_font);
 }
 
-/** 独立绘制档位点、分段标尺和下方刻度数字。有效档位共享设备能力定义的坐标范围。 */
+/** 数值标签、节点和命中共用分段坐标。外圈标记编辑选择，实心标记已读回的运行档位。 */
 void Window::paint_marker_track(HWND canvas, HDC dc) {
     RECT rect{};
     GetClientRect(canvas, &rect);
-    fill(dc, rect, color.plot);
+    fill(dc, rect, color.panel);
+    relief(dc, rect, scale(8), color.plot, color.divider, color, true);
     const auto track = axis(*this, canvas);
     if (!track) return;
     auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
     auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     auto old_font = SelectObject(dc, small_font);
-    const int y = track_baseline(*this, canvas);
-    fill(dc, {track->left, y - scale(1), track->right + 1, y + scale(2)}, color.border);
+    const int y = dpi_axis_y;
+    const auto markers = dpi_markers(*this, canvas, *track);
+    rounded(dc, {track->left, y - scale(2), track->right + 1, y + scale(2)}, scale(2), color.border, color.border);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, color.secondary);
     const auto& caps = base->snapshot.caps;
-    // 小刻度在两个区段使用不同间距，缩短高 DPI 段仍保留足够的视觉参照。
-    auto ticks = [&](double start, double end, int interval) {
-        for (double value = start; value < end; value += interval) {
-            const auto x = track->to_x(value);
-            line(dc, x, y - scale(3), x, y + scale(4), color.divider);
-        }
+    // 低 DPI 段只画读数刻度。压缩段在起点、中点和终点之间等距细分，
+    // 所有刻线共用同一笔宽和高度；窗口变窄时减少细分数量。
+    const auto tick_color = color.high_contrast ? color.text : mix(color.plot, color.secondary, 76);
+    const auto tick_width = scale(2);
+    const auto tick = [&](int x) {
+        const auto left = x - tick_width / 2;
+        fill(dc, {left, y - scale(5), left + tick_width, y + scale(5)}, tick_color);
     };
-    ticks(track->low, track->pivot, 200);
-    ticks(track->pivot, track->high, 2000);
+    const auto high_midpoint = (track->pivot + track->high) / 2;
+    auto left_tick = track->to_x(snap_dpi(caps, track->pivot));
+    for (const auto limit : {high_midpoint, track->high}) {
+        const auto right_tick = track->to_x(snap_dpi(caps, limit));
+        const auto divisions = std::max(1, MulDiv(right_tick - left_tick, 1, scale(12)));
+        for (int i = 1; i < divisions; ++i)
+            tick(left_tick + MulDiv(i, right_tick - left_tick, divisions));
+        left_tick = right_tick;
+    }
     std::vector<std::uint16_t> labels;
     for (auto target : {track->low, 1000.0, 2000.0, 3000.0, track->pivot,
-                        (track->pivot + track->high) / 2, track->high}) {
+                        high_midpoint, track->high}) {
         if (target < track->low || target > track->high) continue;
         const auto value = snap_dpi(caps, target);
         if (std::find(labels.begin(), labels.end(), value) != labels.end()) continue;
@@ -1552,44 +1638,46 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
     int previous = track->left - scale(52);
     for (const auto value : labels) {
         const auto x = track->to_x(value);
+        tick(x);
         if (x - previous < scale(52) || (x != track->right && track->right - x < scale(52) && value != labels.front()))
             continue;
         previous = x;
-        fill(dc, {x, y - scale(5), x + scale(2), y + scale(6)}, color.secondary);
-        RECT text{x - scale(36), y + scale(6), x + scale(36), rect.bottom};
+        RECT text{x - scale(36), y + scale(10), x + scale(36), rect.bottom};
         DrawTextW(dc, std::to_wstring(value).c_str(), -1, &text, DT_SINGLELINE | DT_CENTER | DT_NOPREFIX);
     }
-    const auto markers = dpi_markers(*this, canvas, *track);
-    SelectObject(dc, normal_font);
     const auto applied = applied_dpi_slot();
-    const auto underline = (queued_preview && queued_preview->slot) || (preview_job && preview_job->slot) ?
-        std::optional(marker) : applied;
     for (const auto& point : markers) {
         const auto center = (point.label.left + point.label.right) / 2;
-        line(dc, center, point.label.bottom, point.x, y, color.border);
+        const auto ink = point.slot == marker || color.high_contrast ? dpi_tint(point.slot) : mix(color.plot, dpi_tint(point.slot), 62);
+        // 拐点始终低于所有档位框；即使多个节点重合，引线也不会穿过别的标签。
+        const auto elbow = y - scale(12);
+        line(dc, point.x, y, center, elbow, ink);
+        line(dc, center, elbow, center, point.label.bottom - 1, ink);
     }
     for (const auto& point : markers) {
         auto label = point.label;
         const auto tint = dpi_tint(point.slot);
         const auto text = std::to_wstring(point.slot + 1) + L" · " + std::to_wstring(draft->dpi.values[point.slot]);
-        fill(dc, label, color.plot);
-        if (marker == point.slot) rounded(dc, label, scale(control_radius), color.read_only, color.divider);
+        const bool active = marker == point.slot;
+        const auto face = active && !color.high_contrast ? mix(color.plot, tint, 12) : color.plot;
+        rounded(dc, label, scale(5), face, active ? tint : color.divider);
+        SelectObject(dc, active ? strong_font : normal_font);
         SetTextColor(dc, tint);
         DrawTextW(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
-        if (underline == point.slot) {
-            SIZE size{};
-            GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
-            const auto left = (label.left + label.right - size.cx) / 2;
-            fill(dc, {left, label.bottom - scale(1), left + size.cx, label.bottom}, tint);
-        }
     }
     for (bool selected_marker : {false, true}) {
         for (const auto& point : markers) {
             if ((marker == point.slot) != selected_marker) continue;
             const auto tint = dpi_tint(point.slot);
-            SetDCPenColor(dc, selected_marker ? color.text : tint);
-            SetDCBrushColor(dc, selected_marker || applied == point.slot ? tint : color.plot);
-            const auto radius = scale(selected_marker ? 7 : 5);
+            if (selected_marker) {
+                const auto ring = scale(9);
+                SetDCPenColor(dc, tint);
+                SetDCBrushColor(dc, color.plot);
+                Ellipse(dc, point.x - ring, y - ring, point.x + ring + 1, y + ring + 1);
+            }
+            SetDCPenColor(dc, tint);
+            SetDCBrushColor(dc, applied == point.slot ? tint : color.plot);
+            const auto radius = scale(5);
             Ellipse(dc, point.x - radius, y - radius, point.x + radius + 1, y + radius + 1);
         }
     }
@@ -1678,7 +1766,8 @@ void Window::select_mapping(unsigned index) {
 void Window::paint_mouse(HWND canvas, HDC dc) {
     RECT rect{};
     GetClientRect(canvas, &rect);
-    fill(dc, rect, color.plot);
+    fill(dc, rect, color.panel);
+    relief(dc, rect, scale(8), color.plot, color.divider, color, true);
     const auto photo = mouse_photo();
     BITMAP bitmap{};
     if (!GetObjectW(photo, sizeof(bitmap), &bitmap)) {
@@ -1702,7 +1791,7 @@ void Window::paint_mouse(HWND canvas, HDC dc) {
     auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     for (const auto& item : callouts(mouse_view)) {
         const auto p = photo_point(item.point, bounds);
-        const auto accent = slot == item.slot ? color.accent : color.secondary;
+        const auto accent = slot == item.slot ? color.accent : color.border;
         const bool left = item.label.right < 200;
         const auto label = diagram_point({left ? item.label.right : item.label.left,
                                           (item.label.top + item.label.bottom) / 2}, rect);

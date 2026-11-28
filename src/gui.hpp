@@ -22,7 +22,8 @@ enum Id {
 };
 enum class Page { dpi, mapping, rate };
 enum class MouseView { top, side };
-enum class Tone { normal, ok, warning };
+// clean 是针对干净草稿的完成提示，发生下一次编辑时由未保存提示替代。
+enum class Tone { normal, ok, warning, clean };
 struct Failure { std::wstring message; std::optional<Errc> code; };
 struct ReadOutcome { Scan scan; std::optional<Evidence> evidence; std::wstring evidence_note; };
 struct ImportedEvidence { Evidence evidence; std::filesystem::path path; bool remembered; };
@@ -31,7 +32,12 @@ struct DpiPreview {
     std::optional<std::uint8_t> slot; // 空档位表示恢复预览前的运行 DPI。
 };
 struct DpiReadback { std::optional<std::uint16_t> value; };
-struct ProfileRead { std::size_t index; std::optional<Snapshot> snapshot; };
+struct ProfileRead {
+    std::size_t index;
+    std::optional<Snapshot> snapshot;
+    bool battery_checked = false;
+    std::optional<BatteryStatus> battery{};
+};
 struct RuntimeSelection {
     Snapshot snapshot;
     bool follow_active_profile;
@@ -50,9 +56,11 @@ struct Window {
     UINT dpi = 96, open_message = 0, taskbar_created = 0;
     HDEVNOTIFY device_notice = nullptr;
     bool hidden = false, has_tray = false, modal = false;
+    std::wstring published_tray_tip;
+    ULONGLONG next_battery_check = 0;
     bool close_pending = false, close_after_save = false, refresh_pending = false;
     bool busy = false, writing = false, fresh = false, conflicting = false;
-    bool checking_profile = false;
+    bool checking_profile = false, checking_battery = false;
     CloseAction close_action = CloseAction::ask;
     bool showing_settings = false;
     std::optional<bool> startup_enabled;
@@ -100,6 +108,7 @@ struct Window {
     std::vector<Action> actions;
     std::vector<unsigned> rates;
     unsigned marker = 0;
+    int dpi_axis_y = 0; // 标尺子窗口内的像素坐标，绘制和命中检测共用。
     int dragging = -1;
     int drag_offset = 0, drag_origin = 0;
     std::optional<DpiPreview> queued_preview, preview_job, live_preview;
@@ -126,6 +135,8 @@ struct Window {
     void render_status();
     void paint_marker_track(HWND, HDC);
     void paint_battery(HWND, HDC) const;
+    /** 保留原生按钮消息，为主窗口和模态框共用悬停反馈。 */
+    void style_button(HWND button);
     /** 使用所属面板的配色。palette 必须在复选框销毁前保持有效。 */
     void style_checkbox(HWND checkbox, const Palette& palette);
     void paint_mouse(HWND, HDC);
@@ -149,7 +160,7 @@ struct Window {
     void start(std::function<Outcome()> job, bool write = false);
     void read();
     /** 使用当前端点核对生效配置。完整读取仍由重新读取和窗口恢复负责。 */
-    void check_profile();
+    void check_profile(bool include_battery = false);
     void accept_result();
     /** 处理工作线程占用设备时排队的退出、托盘菜单和重新读取。 */
     void finish_pending(bool allow_close, bool refresh_menu);
@@ -172,6 +183,8 @@ struct Window {
     std::wstring access_issue() const;
     std::wstring validation_issue() const;
     bool add_tray();
+    std::wstring tray_tip() const;
+    void update_tray_tip();
     void remove_tray();
     /** 保留草稿并恢复预览前的 DPI。仅托盘模式需要先确认通知区入口可用。 */
     void minimize(bool keep_taskbar = false);

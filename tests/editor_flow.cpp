@@ -61,17 +61,21 @@ struct Backend final : EditorBackend {
     std::optional<std::uint16_t> lose_preview_reply;
     bool fail_next_restore = false;
     bool fail_settings_write = false;
-    unsigned profile_reads = 0, full_reads = 0;
+    unsigned profile_reads = 0, full_reads = 0, battery_reads = 0;
+    std::optional<BatteryStatus> charge;
     CloseAction saved_close = CloseAction::ask;
     std::optional<bool> saved_startup = false;
     Scan scan() override {
         ++full_reads;
         auto current = saved;
         current.current_dpi = sensor;
-        return {{target(current)}, false, {}};
+        auto device = target(current);
+        device.battery = charge;
+        return {{device}, false, {}};
     }
-    std::optional<Snapshot> read_profile_change(const ConnectedDevice& previous) override {
+    std::optional<Snapshot> read_profile_change(const ConnectedDevice& previous, std::optional<BatteryStatus>* battery) override {
         ++profile_reads;
+        if (battery) { ++battery_reads; *battery = charge; }
         if (saved.mode == previous.snapshot.mode && saved.active_sector == previous.snapshot.active_sector &&
             saved.dpi_index == previous.snapshot.dpi_index) return {};
         auto current = previous.snapshot;
@@ -267,6 +271,35 @@ void check_tray_profile_selection(bool reopen_while_switching) {
           "Tray profile selection should keep unsaved edits attached to the original profile");
 }
 
+/** 后台首次悬停才发现设备，已有设备仅在缓存过期后读取一次电量，不影响草稿或运行 DPI。 */
+void check_tray_battery() {
+    Backend backend;
+    backend.charge = BatteryStatus{62, false};
+    Window app(nullptr, backend);
+    app.hidden = true;
+    const auto hover = [&] {
+        app.dispatch(tray_event, 0, WM_MOUSEMOVE);
+        while (app.worker.joinable()) app.accept_result();
+    };
+    hover();
+    check(backend.full_reads == 1 && app.tray_tip() == L"当前电量：62%", "Cold tray battery read failed");
+    app.draft->rate_hz = 500;
+    hover();
+    check(backend.battery_reads == 0 && backend.full_reads == 1, "A repeated hover should reuse the battery cache");
+    backend.charge = BatteryStatus{0, true};
+    app.next_battery_check = 0;
+    hover();
+    check(backend.battery_reads == 1 && app.tray_tip().ends_with(L"当前电量：0%（充电中）") &&
+          app.dirty() && backend.previews.empty() && !backend.last_write, "Battery refresh changed the draft or missed a real zero");
+    backend.charge.reset();
+    app.next_battery_check = 0;
+    hover();
+    check(app.tray_tip().ends_with(L"当前电量：暂无读数"), "An unavailable reading reused an old percentage");
+    app.devices.at(*app.selected).battery = BatteryStatus{90, false};
+    app.connection_changed();
+    check(app.tray_tip().ends_with(L"当前电量：暂无读数"), "Disconnect should invalidate the hidden tray tooltip");
+}
+
 /** 模拟鼠标自行切换板载槽位，再从托盘恢复窗口。 */
 void check_mouse_profile_on_reopen() {
     Backend backend;
@@ -411,7 +444,16 @@ void check_native_controls() {
     RECT track_box{}, label_box{};
     GetWindowRect(app.dpi_track, &track_box);
     GetWindowRect(app.dpi_labels[1], &label_box);
-    check(label_box.top - track_box.bottom >= 16, "DPI fields should have breathing room below the track");
+    const auto check_track_spacing = [&] {
+        RECT chart{}, label{};
+        GetWindowRect(app.dpi_track, &chart);
+        GetWindowRect(app.dpi_labels[1], &label);
+        const auto outside = label.top - chart.bottom;
+        const auto inside = chart.bottom - chart.top - app.dpi_axis_y - app.scale(27);
+        check(outside >= app.scale(8) && outside <= app.scale(22) && std::abs(inside - outside) <= 2,
+              "DPI ruler padding should balance the space above the stage labels at every window size");
+    };
+    check_track_spacing();
     RECT edit_box{};
     GetWindowRect(edit, &edit_box);
     check(std::abs((label_box.left + label_box.right) - (edit_box.left + edit_box.right)) <= 1,
@@ -427,18 +469,18 @@ void check_native_controls() {
     const auto label_tint = GetTextColor(dc);
     ReleaseDC(edit, dc);
     check(input_tint == app.dpi_tint(1) && label_tint == input_tint, "DPI field and label differ from the track color");
-    const auto click_edit = [&](unsigned position) {
+    const auto click_edit = [&](unsigned position, unsigned expected) {
         const auto point = SendMessageW(edit, EM_POSFROMCHAR, position, 0);
         SendMessageW(edit, WM_LBUTTONDOWN, MK_LBUTTON, point);
         SendMessageW(edit, WM_LBUTTONUP, 0, point);
         DWORD first = 0, last = 0;
         SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&first), reinterpret_cast<LPARAM>(&last));
-        check(first == position && last == position, "Native DPI input lost the requested caret position");
+        check(first == expected && last == expected, "Native DPI input lost the requested caret position");
     };
-    click_edit(1);
+    click_edit(1, 4);
     while (app.worker.joinable()) app.accept_result();
     check(app.applied_dpi_slot() == 1 && backend.sensor == 1500, "Clicking the DPI input did not preview");
-    click_edit(3);
+    click_edit(3, 3);
     SendMessageW(edit, EM_SETSEL, 1, 2);
     SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"8"));
     while (app.worker.joinable()) app.accept_result();
@@ -449,11 +491,14 @@ void check_native_controls() {
     RECT track{};
     GetClientRect(app.dpi_track, &track);
     const auto x = static_cast<int>(std::lround(36 + (track.right - 72) * 0.66 * (2000 - 100) / (4000 - 100)));
-    const auto point = MAKELPARAM(x, track.bottom - 24);
+    const auto point = MAKELPARAM(x, track.bottom - (label_box.top - track_box.bottom) - app.scale(27));
     SendMessageW(app.dpi_track, WM_LBUTTONDOWN, MK_LBUTTON, point);
     SendMessageW(app.dpi_track, WM_LBUTTONUP, 0, point);
     while (app.worker.joinable()) app.accept_result();
     check(app.applied_dpi_slot() == 2 && backend.sensor == 2000, "Clicking a marker without dragging did not preview");
+    const auto marker_edit = app.control(dpi_value_first + 2);
+    check(SendMessageW(marker_edit, EM_GETSEL, 0, 0) == MAKELRESULT(4, 4),
+          "Selecting a DPI marker should leave the caret after the last digit");
 
     app.switch_runtime(1, 4);
     while (app.worker.joinable()) app.accept_result();
@@ -499,6 +544,7 @@ void check_native_controls() {
     SendMessageW(app.hwnd, WM_HSCROLL, SB_LEFT, 0);
     check(!app.scroll_x && !app.scroll_y && fully_visible(app.control(device_id)), "Scrolling did not return to the device selector");
     resize(Window::min_client_width, Window::min_client_height, 144);
+    check_track_spacing();
     check(!scrollbars() && fully_visible(save), "The compact layout still scrolls or clips Save at its minimum size");
 
     const auto bounds = [](HWND child) {
@@ -508,6 +554,7 @@ void check_native_controls() {
     };
     const auto before = bounds(app.dpi_track);
     resize(Window::min_client_width, 920, 144);
+    check_track_spacing();
     const auto after = bounds(app.dpi_track);
     const auto options = bounds(app.control(default_id));
     const auto footer = bounds(app.message);
@@ -542,6 +589,12 @@ void check_native_controls() {
           first_rate.top - panel.bottom < app.scale(150),
           "Report rate choices should stay compact, centered, and near the page heading");
 
+    app.discard();
+    SendMessageW(app.control(rate_first), BM_CLICK, 0, 0);
+    wchar_t draft_status[128]{};
+    GetWindowTextW(app.message, draft_status, static_cast<int>(std::size(draft_status)));
+    check(std::wstring_view(draft_status) == L"草稿未保存",
+          "A new edit should replace the previous discard acknowledgement");
     app.discard();
     auto other = sample();
     other.connection = Connection::wired;
@@ -634,6 +687,7 @@ int main() {
         check_tray_profile_selection(false);
         check_tray_profile_selection(true);
         check_mouse_profile_on_reopen();
+        check_tray_battery();
         check_mouse_profile_sync(WM_CONTEXTMENU);
         check_mouse_profile_sync(WM_LBUTTONUP);
         check_profile_sync_during_preview();

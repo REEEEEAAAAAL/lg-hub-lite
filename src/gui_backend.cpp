@@ -9,6 +9,11 @@ constexpr auto close_value = L"CloseAction";
 constexpr auto run_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr auto startup_value = L"LG Hub Lite";
 
+/** 电量是可选能力；休眠或不支持电量查询时，配置读取结果仍可使用。 */
+std::optional<BatteryStatus> optional_battery(HidDevice& device) {
+    try { return device.read_battery(); } catch (const Error&) { return {}; }
+}
+
 class LiveBackend final : public EditorBackend {
 public:
     /**
@@ -35,10 +40,7 @@ public:
                                same_device(other.snapshot.identity, snapshot.identity);
                     });
                     if (!duplicate) {
-                        std::optional<BatteryStatus> battery;
-                        // 电量查询是可选能力，失败时仍保留已验证的配置快照。
-                        try { battery = device.read_battery(); } catch (const Error&) {}
-                        result.devices.push_back({collection, index, std::move(snapshot), battery});
+                        result.devices.push_back({collection, index, std::move(snapshot), optional_battery(device)});
                     }
                 } catch (const Error& e) {
                     // 其他配对槽位可为空或连接不同型号，继续寻找可用的目标鼠标。
@@ -55,8 +57,11 @@ public:
         return result;
     }
 
-    std::optional<Snapshot> read_profile_change(const ConnectedDevice& device) override {
-        return HidDevice(device.collection, device.index).read_profile_change(device.snapshot);
+    std::optional<Snapshot> read_profile_change(const ConnectedDevice& prior, std::optional<BatteryStatus>* battery) override {
+        HidDevice device(prior.collection, prior.index);
+        auto result = device.read_profile_change(prior.snapshot);
+        if (battery) *battery = optional_battery(device);
+        return result;
     }
 
     /** 每次事务重新打开选定端点，交由配置服务复查设备、落盘备份并验证结果。 */

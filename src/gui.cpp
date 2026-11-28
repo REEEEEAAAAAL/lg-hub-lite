@@ -16,6 +16,7 @@
 
 namespace lgh::gui {
 namespace {
+constexpr ULONGLONG battery_cache_ms = 60000;
 struct Handle {
     HANDLE value;
     ~Handle() { if (value) CloseHandle(value); }
@@ -117,16 +118,16 @@ std::wstring failure_text(const Failure& failure) {
     return failure.message;
 }
 
-/** 所有应用内模态框共用表面和透明度，高对比度保持系统颜色和完全不透明。 */
+/** 模态层使用低饱和度深灰蓝和独立外边框。系统高对比度模式保留用户选择的配色。 */
 struct DialogAppearance {
     Window::Palette palette;
     HBRUSH background;
 
     explicit DialogAppearance(const Window::Palette& source) : palette(source) {
         if (!palette.high_contrast) {
-            palette.panel = RGB(36, 45, 59);
-            palette.field = RGB(45, 56, 72);
-            palette.divider = RGB(73, 89, 111);
+            palette.panel = RGB(41, 49, 58);
+            palette.field = RGB(46, 55, 65);
+            palette.divider = RGB(93, 108, 121);
         }
         palette.bg = palette.panel;
         background = CreateSolidBrush(palette.bg);
@@ -139,10 +140,6 @@ struct DialogAppearance {
         if (!dark) return;
         DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &palette.panel, sizeof(palette.panel));
         DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &palette.divider, sizeof(palette.divider));
-        const auto style = GetWindowLongPtrW(dialog, GWL_EXSTYLE);
-        SetWindowLongPtrW(dialog, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        if (!SetLayeredWindowAttributes(dialog, 0, 246, LWA_ALPHA))
-            SetWindowLongPtrW(dialog, GWL_EXSTYLE, style);
     }
 };
 
@@ -158,12 +155,20 @@ INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l
         SetWindowLongPtrW(dialog, DWLP_USER, l);
         auto& choice = *reinterpret_cast<CloseChoice*>(l);
         choice.appearance.apply(dialog);
+        SendDlgItemMessageW(dialog, 301, WM_SETFONT, reinterpret_cast<WPARAM>(choice.app.heading_font), FALSE);
+        for (auto id : {IDYES, IDNO}) choice.app.style_button(GetDlgItem(dialog, id));
         choice.app.style_checkbox(GetDlgItem(dialog, chx1), choice.appearance.palette);
         return TRUE;
     }
     auto* choice = reinterpret_cast<CloseChoice*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!choice) return FALSE;
     if (message == WM_CTLCOLORDLG) return reinterpret_cast<INT_PTR>(choice->appearance.background);
+    if (message == WM_CTLCOLORSTATIC) {
+        const auto dc = reinterpret_cast<HDC>(w);
+        SetBkColor(dc, choice->appearance.palette.bg);
+        SetTextColor(dc, choice->appearance.palette.text);
+        return reinterpret_cast<INT_PTR>(choice->appearance.background);
+    }
     if (message == WM_DRAWITEM) {
         choice->app.draw_item(*reinterpret_cast<const DRAWITEMSTRUCT*>(l), choice->appearance.palette);
         return TRUE;
@@ -257,6 +262,7 @@ INT_PTR CALLBACK confirm_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
         for (const auto& [id, text] : confirmation.choices) {
             const auto child = GetDlgItem(dialog, id);
             SetWindowTextW(child, text);
+            app.style_button(child);
             SetWindowSubclass(child, confirm_button_proc, 1, reinterpret_cast<DWORD_PTR>(&confirmation));
             MoveWindow(child, x, buttons_y, button_width, button_height, FALSE);
             ShowWindow(child, SW_SHOWNA);
@@ -393,13 +399,16 @@ void Window::read() {
     });
 }
 
-void Window::check_profile() {
+void Window::check_profile(bool include_battery) {
     if (busy || modal || !fresh || !selected || devices.at(*selected).snapshot.caps.descriptor.empty()) return;
     checking_profile = true;
-    start([this, index = *selected, device = devices.at(*selected)] {
-        return ProfileRead{index, backend.read_profile_change(device)};
+    checking_battery = include_battery;
+    start([this, index = *selected, device = devices.at(*selected), include_battery] {
+        ProfileRead result{index, {}, include_battery};
+        result.snapshot = backend.read_profile_change(device, include_battery ? &result.battery : nullptr);
+        return result;
     });
-    if (!busy) checking_profile = false;
+    if (!busy) checking_profile = checking_battery = false;
 }
 
 bool Window::can_edit_dpi() const {
@@ -483,6 +492,7 @@ void Window::accept_result() {
     worker.join();
     const bool was_write = writing;
     const bool was_checking_profile = std::exchange(checking_profile, false);
+    const bool was_checking_battery = std::exchange(checking_battery, false);
     busy = writing = false;
     const bool connection_stable = job_epoch == connection_epoch;
     if (auto target = std::exchange(preview_job, {})) {
@@ -530,6 +540,7 @@ void Window::accept_result() {
     bool saved = false;
     bool redraw = !was_checking_profile;
     if (auto* readback = std::get_if<ReadOutcome>(&outcome)) {
+        if (connection_stable) next_battery_check = GetTickCount64() + battery_cache_ms;
         const auto prior = base;
         const auto prior_sector = sector;
         const bool keep = dirty();
@@ -549,8 +560,12 @@ void Window::accept_result() {
         else if (keep && !matches_latest()) status_text(L"设备状态已在外部变化，草稿仍保留。放弃草稿后可载入设备的新配置。", Tone::warning);
         else if (damaged) status_text(L"配置 " + std::to_wstring(*damaged) + L" 校验失败。可从同一设备的有效备份恢复该配置。", Tone::warning);
         else if (!draft) status_text(L"板载配置无法解析。当前仅显示可读取的设备状态。", Tone::warning);
-        else status_text(keep ? L"已核对设备，继续编辑原草稿。" : L"已读取设备配置。", Tone::ok);
+        else status_text(keep ? L"已核对设备，继续编辑原草稿。" : L"已读取设备配置。", keep ? Tone::ok : Tone::clean);
     } else if (auto* profile = std::get_if<ProfileRead>(&outcome)) {
+        if (connection_stable && selected == profile->index && profile->battery_checked) {
+            devices.at(*selected).battery = profile->battery;
+            redraw = true;
+        }
         if (connection_stable && selected == profile->index && profile->snapshot) {
             redraw = true;
             auto& live = devices.at(*selected).snapshot;
@@ -616,6 +631,10 @@ void Window::accept_result() {
                          L"状态待核实。请重新读取，可在核实后选择恢复备份。") + backup, Tone::warning);
             break;
         }
+    } else if (was_checking_battery && !pending_tray_menu && selected && std::holds_alternative<Failure>(outcome)) {
+        // 无法核对端点时撤下旧百分比，下次悬停可重新取得读数。
+        redraw = devices.at(*selected).battery.has_value();
+        devices.at(*selected).battery.reset();
     } else if (auto* failure = std::get_if<Failure>(&outcome);
                failure && (!was_checking_profile || pending_tray_menu)) {
         // 定时检查遇到休眠可在下次重试。用户打开菜单时须标明读数未核实并禁用切换。
@@ -830,7 +849,7 @@ void Window::discard() {
     if (stop_preview([this] { discard(); })) return;
     const bool follow = fresh && base && selected && active_profile_changed(base->snapshot, devices.at(*selected).snapshot);
     adopt(selected ? selected : devices.empty() ? std::nullopt : std::optional<std::size_t>(0), follow ? 0 : sector);
-    status_text(L"已放弃本地草稿。");
+    status_text(L"已放弃本地草稿。", Tone::clean);
     render();
     if (!fresh) read();
 }
@@ -914,9 +933,30 @@ void Window::connection_changed() {
     ++connection_epoch;
     fresh = false;
     queued_preview.reset();
-    if (hidden) return;
+    next_battery_check = 0;
+    if (hidden) { update_tray_tip(); return; }
     if (!busy) status_text(L"检测到设备连接变化。请重新读取。", Tone::warning);
     render();
+}
+
+/** 和窗口使用同一设备的有效读数。未连接、未读取和设备未报告电量都不会显示旧百分比。 */
+std::wstring Window::tray_tip() const {
+    const auto charge = fresh && selected ? devices.at(*selected).battery : std::nullopt;
+    return L"当前电量：" + (charge ? std::to_wstring(charge->percent) +
+        (charge->charging ? L"%（充电中）" : L"%") : std::wstring(L"暂无读数"));
+}
+
+void Window::update_tray_tip() {
+    if (!has_tray) return;
+    const auto tip = tray_tip();
+    if (tip == published_tray_tip) return;
+    NOTIFYICONDATAW icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = hwnd;
+    icon.uID = 1;
+    icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+    wcscpy_s(icon.szTip, tip.c_str());
+    if (Shell_NotifyIconW(NIM_MODIFY, &icon)) published_tray_tip = tip;
 }
 
 /** 使用版本 4 的通知区回调统一接收鼠标和键盘操作。添加不完整时清理图标。 */
@@ -928,11 +968,13 @@ bool Window::add_tray() {
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     icon.uCallbackMessage = tray_event;
     icon.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM));
-    wcscpy_s(icon.szTip, L"LG Hub Lite");
+    const auto tip = tray_tip();
+    wcscpy_s(icon.szTip, tip.c_str());
     has_tray = Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
     if (has_tray) {
         icon.uVersion = NOTIFYICON_VERSION_4;
         if (!Shell_NotifyIconW(NIM_SETVERSION, &icon)) { remove_tray(); return false; }
+        published_tray_tip = tip;
     }
     return has_tray;
 }
@@ -1231,10 +1273,11 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         COLORREF text_color = color.text;
         if (state != dpi_states.end()) {
             const auto index = static_cast<std::size_t>(state - dpi_states.begin());
-            text_color = dpi_valid[index] ? color.secondary : color.warning;
+            text_color = !dpi_valid[index] ? color.warning : applied_dpi_slot() == index ? color.accent : color.secondary;
         } else if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
         else if (id >= dpi_value_first && id < dpi_value_first + 5) text_color = dpi_tint(static_cast<unsigned>(id - dpi_value_first));
-        else if (child == this->message) text_color = status_warning ? color.warning : tone == Tone::ok ? color.ok : color.secondary;
+        else if (child == this->message) text_color = status_warning || dirty() ? color.warning :
+            tone == Tone::ok || tone == Tone::clean ? color.ok : color.secondary;
         else if (child == settings_notice) text_color = color.warning;
         else if (child == summary || child == page_hint || child == device_label || child == profile_label) text_color = color.secondary;
         SetTextColor(dc, text_color);
@@ -1257,6 +1300,15 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         if (modal) return 0;
         const POINT point{GET_X_LPARAM(w), GET_Y_LPARAM(w)};
         switch (LOWORD(l)) {
+        case WM_MOUSEMOVE:
+        case NIN_POPUPOPEN:
+            // 悬停复用串行读取通道，托盘空闲时没有电量轮询。冷启动时首次悬停才发现设备。
+            if (!busy && GetTickCount64() >= next_battery_check) {
+                next_battery_check = GetTickCount64() + battery_cache_ms;
+                if (fresh && selected) check_profile(true);
+                else if (!dirty() && !live_preview && !unverified_preview) read();
+            }
+            break;
         case WM_LBUTTONDOWN:
             ignore_tray_left_up = false;
             break;
@@ -1292,7 +1344,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
 /**
  * 进程互斥量保证每个会话只有一个图形实例，就绪事件覆盖同时启动时窗口尚未创建的间隙。
  * 手动启动的第二实例只发送打开请求，登录启动的第二实例直接退出。
- * 后台启动延后 HID 读取，直到用户打开窗口或托盘菜单。
+ * 后台启动延后 HID 读取，直到用户打开窗口、打开托盘菜单或悬停查看电量。
  */
 int run_editor(HINSTANCE instance, EditorBackend& backend, bool startup) {
     const auto open_message = RegisterWindowMessageW(open_message_name);

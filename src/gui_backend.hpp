@@ -32,8 +32,8 @@ struct WriteRequest {
 struct EditorBackend {
     virtual ~EditorBackend() = default;
     virtual Scan scan() = 0;
-    /** 返回核对后的运行设置及板载缓存，空值表示运行选择未变化。 */
-    virtual std::optional<Snapshot> read_profile_change(const ConnectedDevice&) = 0;
+    /** 空快照表示运行选择未变化。仅在请求电量时，使用同一端点会话另行读取百分比。 */
+    virtual std::optional<Snapshot> read_profile_change(const ConnectedDevice&, std::optional<BatteryStatus>* battery) = 0;
     virtual SaveResult write(const WriteRequest&) = 0;
     /** 返回运行 DPI 读回值；恢复时返回空值表示鼠标已切换到其他板载状态。 */
     virtual std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::uint16_t expected,

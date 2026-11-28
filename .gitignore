@@ -2,5 +2,7 @@
 /build/
 /build-*/
 /.tools/
+/.vs/
+/out/
 *.lghsnap
 *.lghbackup

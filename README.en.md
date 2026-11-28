@@ -22,9 +22,10 @@ G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSP
 
 ### Profile settings
 
-- Set up to five **DPI stages**, choose a default and set a Shift stage if the mouse supports it. A preview changes the running DPI temporarily. Discarding the draft restores the previous value. Choose a **polling rate** from those reported by the mouse.
+- Set up to five **DPI stages**, choose a default and set a Shift stage if the mouse supports it. On the ruler, a filled dot marks the active stage and a ring marks the selection. Each label shows the stage number and DPI. Higher values sit farther above the ruler. Click a stage to preview it, then drag or type to adjust it. Discarding the draft restores the previous running DPI.
+- The **polling rate** page lists the supported frequencies and their report intervals. After a change, compare the saved rate with the draft. The window header shows the rate the mouse is currently using.
 - **Button bindings** on the primary layer support mouse actions, keystrokes with or without modifiers, media keys, and DPI or profile actions. Buttons can also be disabled. The original left button (protocol slot `0`) is protected. Macro and lighting settings are outside the editor's scope.
-- Copy a saved **onboard profile** into a free slot or disable a profile while keeping at least one enabled. The **tray menu** switches between saved profiles and DPI stages and preserves any draft in the editor. Use the gear button to choose what happens when the window closes and whether the app starts at sign-in.
+- Copy a saved **onboard profile** into a free slot or disable a profile while keeping at least one enabled. The header shows the active profile. The **编辑配置** selector chooses the profile to edit. The **tray menu** switches between saved profiles and DPI stages and preserves any draft. Hover over the tray icon to see the battery level. Use the gear button to choose what happens when the window closes and whether the app starts at sign-in.
 
 ## Device writes and recovery
 
@@ -54,11 +55,10 @@ ctest --test-dir $buildDir --output-on-failure
 
 The build directory contains `LG Hub Lite.exe` and the `lghub-lite-cli.exe` diagnostic tool. To build a write-enabled version after local validation, set `$buildDir` to `build-write` and `LGH_ENABLE_DEVICE_WRITES` to `ON`. The app still checks the validation files at runtime. [CLI usage and offline draft examples (Chinese)](docs/testing.md)
 
-The following commands assemble a portable folder with the GUI, both READMEs and license files. The CLI stays in the build directory.
+The following command assembles a portable folder with the GUI, both READMEs, the testing guide and license files. The CLI stays in the build directory.
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"
-cmake -E copy_if_different README.en.md "$buildDir/portable/README.en.md"
 ```
 
 <details>
