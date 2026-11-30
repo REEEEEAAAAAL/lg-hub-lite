@@ -8,7 +8,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_L
   message(FATAL_ERROR "GCC 10 or newer is required; GCC 6.3 cannot build this C++20 project")
 endif()
 add_library(lgh_core src/protocol.cpp src/config.cpp src/service.cpp src/snapshot.cpp src/commands.cpp src/editor.cpp)
-option(LGH_ENABLE_DEVICE_WRITES "Enable live save/restore with local hardware acceptance" OFF)
+option(LGH_ENABLE_DEVICE_WRITES "Enable live save/restore with local hardware acceptance" ON)
 target_include_directories(lgh_core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 if(MSVC)
   target_compile_options(lgh_core PUBLIC /W4 /utf-8 /permissive-)
