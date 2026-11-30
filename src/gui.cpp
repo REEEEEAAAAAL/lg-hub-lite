@@ -88,11 +88,76 @@ HTHEME open_menu_theme(HWND hwnd, UINT dpi) {
 
 /**
  * Windows 11 仅对非自绘弹出菜单自动启用 DWMWCP_ROUNDSMALL；自绘菜单会回退到旧式
- * 仅在右侧和底部偏移的 SysShadow 窗口。创建菜单窗口时同步圆角属性可恢复原生环境阴影。
+ * 仅在右侧和底部偏移的 SysShadow 窗口，同时 user32 会在非客户区绘制深灰外框 (#A0A0A0)
+ * 与灰色内边 (#F0F0F0)。非高对比度下统一改成纯白表面、浅灰圆角边框与独立悬停底色。
  */
-struct TrayMenuCornerHook {
+constexpr COLORREF tray_menu_border_color = RGB(230, 230, 230);
+
+bool apply_tray_menu_dwm(HWND hwnd, bool light_surface) {
+    const DWORD corner = DWMWCP_ROUNDSMALL;
+    const bool round_ok = SUCCEEDED(DwmSetWindowAttribute(
+        hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner)));
+    if (!light_surface || !round_ok) return false;
+    return SUCCEEDED(DwmSetWindowAttribute(
+        hwnd, DWMWA_BORDER_COLOR, &tray_menu_border_color, sizeof(tray_menu_border_color)));
+}
+
+void paint_tray_menu_nc(HWND hwnd, HDC dc, bool has_dwm_border) {
+    RECT window_rect{}, client_rect{};
+    if (!GetWindowRect(hwnd, &window_rect) || !GetClientRect(hwnd, &client_rect)) return;
+    POINT origin{client_rect.left, client_rect.top};
+    ClientToScreen(hwnd, &origin);
+    OffsetRect(&client_rect, origin.x - window_rect.left, origin.y - window_rect.top);
+    OffsetRect(&window_rect, -window_rect.left, -window_rect.top);
+
+    const int saved = SaveDC(dc);
+    ExcludeClipRect(dc, client_rect.left, client_rect.top, client_rect.right, client_rect.bottom);
+    if (!has_dwm_border) {
+        // 不支持 DWMWA_BORDER_COLOR 的系统保留 1 像素浅灰外框，避免纯白菜单与浅色窗口边缘融在一起。
+        if (const auto frame = CreateSolidBrush(tray_menu_border_color)) {
+            FrameRect(dc, &window_rect, frame);
+            DeleteObject(frame);
+        }
+        InflateRect(&window_rect, -1, -1);
+    }
+    FillRect(dc, &window_rect, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    if (saved) RestoreDC(dc, saved);
+}
+
+LRESULT CALLBACK tray_menu_subclass_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR uid, DWORD_PTR data) {
+    const bool has_dwm_border = data != 0;
+    if (message == WM_CREATE) {
+        const LRESULT result = DefSubclassProc(hwnd, message, w, l);
+        const bool dwm_border = apply_tray_menu_dwm(hwnd, true);
+        SetWindowSubclass(hwnd, tray_menu_subclass_proc, uid, dwm_border ? 1 : 0);
+        return result;
+    }
+    if (message == WM_ERASEBKGND) {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        FillRect(reinterpret_cast<HDC>(w), &client, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        return 1;
+    }
+    if (message == WM_NCPAINT) {
+        if (const auto dc = GetWindowDC(hwnd)) {
+            paint_tray_menu_nc(hwnd, dc, has_dwm_border);
+            ReleaseDC(hwnd, dc);
+        }
+        return 0;
+    }
+    if (message == WM_PRINT && (l & PRF_NONCLIENT)) {
+        const LRESULT result = DefSubclassProc(hwnd, message, w, l & ~static_cast<LPARAM>(PRF_NONCLIENT));
+        paint_tray_menu_nc(hwnd, reinterpret_cast<HDC>(w), has_dwm_border);
+        return result;
+    }
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, tray_menu_subclass_proc, uid);
+    return DefSubclassProc(hwnd, message, w, l);
+}
+
+struct TrayMenuHook {
     HHOOK hook = nullptr;
     static inline thread_local HHOOK current = nullptr;
+    static inline thread_local bool light_surface = false;
 
     static LRESULT CALLBACK proc(int code, WPARAM w, LPARAM l) {
         if (code == HC_ACTION) {
@@ -101,18 +166,22 @@ struct TrayMenuCornerHook {
                 wchar_t name[32]{};
                 if (GetClassNameW(msg->hwnd, name, static_cast<int>(std::size(name))) &&
                     std::wcscmp(name, L"#32768") == 0) {
-                    const DWORD corner = DWMWCP_ROUNDSMALL;
-                    DwmSetWindowAttribute(msg->hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+                    const bool dwm_border = apply_tray_menu_dwm(msg->hwnd, light_surface);
+                    if (light_surface) SetWindowSubclass(msg->hwnd, tray_menu_subclass_proc, 1, dwm_border ? 1 : 0);
                 }
             }
         }
         return CallNextHookEx(current, code, w, l);
     }
 
-    TrayMenuCornerHook() { hook = current = SetWindowsHookExW(WH_CALLWNDPROC, proc, nullptr, GetCurrentThreadId()); }
-    ~TrayMenuCornerHook() {
+    explicit TrayMenuHook(bool custom_light) {
+        light_surface = custom_light;
+        hook = current = SetWindowsHookExW(WH_CALLWNDPROC, proc, nullptr, GetCurrentThreadId());
+    }
+    ~TrayMenuHook() {
         if (hook) UnhookWindowsHookEx(hook);
         current = nullptr;
+        light_surface = false;
     }
 };
 
@@ -376,7 +445,7 @@ Window::~Window() {
     if (worker.joinable()) worker.join();
     clear_tray_menu();
     for (auto font : {normal_font, small_font, title_font, heading_font, strong_font}) if (font) DeleteObject(font);
-    for (auto brush : {bg_brush, panel_brush, field_brush, read_only_brush}) if (brush) DeleteObject(brush);
+    for (auto brush : {bg_brush, panel_brush, dpi_panel_brush, field_brush}) if (brush) DeleteObject(brush);
     for (auto photo : photos) if (photo) DeleteObject(photo);
 }
 
@@ -402,8 +471,11 @@ std::wstring Window::access_issue() const {
     if (!matches_latest()) return L"草稿基准待核实。请重新读取，配置变化后可放弃草稿并载入新配置。";
     if (!backend.writes_enabled()) return L"此构建为只读模式。";
     if (conflicting) return L"罗技配置软件正在运行。关闭后请重新读取。";
-    if (!evidence) return evidence_note.empty() ? L"请先选取本机验收文件夹，启用保存与恢复。" : evidence_note;
-    if (!evidence_matches()) return L"当前设备、固件或配置格式未通过所选验收记录的校验。";
+    if (!evidence) return evidence_note.empty()
+        ? L"保存和恢复需要本机验收记录。请打开右上角「应用设置」选取验收文件夹。"
+        : L"验收文件读取失败。请打开右上角「应用设置」重新选取验收文件夹。";
+    if (!evidence_matches())
+        return L"验收记录与当前设备、固件或配置格式不匹配。请在右上角「应用设置」更换验收文件夹。";
     return {};
 }
 
@@ -613,6 +685,7 @@ void Window::accept_result() {
         return;
     }
     const auto profile_target = std::exchange(profile_change_target, {});
+    const bool was_importing = std::exchange(importing_evidence, false);
     bool saved = false;
     bool redraw = !was_checking_profile;
     if (auto* readback = std::get_if<ReadOutcome>(&outcome)) {
@@ -623,6 +696,7 @@ void Window::accept_result() {
         devices = std::move(readback->scan.devices);
         evidence = std::move(readback->evidence);
         evidence_note = std::move(readback->evidence_note);
+        evidence_import_error.clear();
         conflicting = readback->scan.conflicting_tools;
         fresh = connection_stable;
         auto index = prior ? find_device(devices, *prior) : std::nullopt;
@@ -663,6 +737,7 @@ void Window::accept_result() {
         evidence = std::move(imported->evidence);
         evidence_path = std::move(imported->path);
         evidence_note.clear();
+        evidence_import_error.clear();
         status_text(imported->remembered ? L"已载入本机验收记录。" : L"已载入验收记录，本次运行有效。", Tone::ok);
     } else if (auto* runtime = std::get_if<RuntimeSelection>(&outcome)) {
         if (selected) {
@@ -719,6 +794,7 @@ void Window::accept_result() {
         if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
             failure->code == Errc::timeout || failure->code == Errc::io ||
             (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
+        if (was_importing) evidence_import_error = L"无法载入所选验收记录。 " + failure_text(*failure);
         status_text((was_write ? L"操作失败。 " : L"无法完成操作。 ") + failure_text(*failure), Tone::warning);
     }
     outcome = std::monostate{};
@@ -839,20 +915,31 @@ void Window::change_profile(bool add) {
 
 /** 先在工作线程验证文件夹中的全部证据，通过后才替换当前路径与验收记录。 */
 void Window::choose_evidence() {
+    // 结束实时预览期间可能已返回编辑器，文件夹对话框仍归设置页。
+    if (!showing_settings) return;
     if (stop_preview([this] { choose_evidence(); })) return;
     try {
         modal = true;
         const auto path = select_path(hwnd, true, evidence_path);
         modal = false;
         if (path.empty()) return;
+        evidence_import_error.clear();
+        importing_evidence = true;
         status_text(L"正在检查设备快照与验收记录……");
         start([this, path] {
             auto record = backend.load_evidence(path);
             return ImportedEvidence{std::move(record), path, backend.remember_evidence(path)};
         });
+        if (!busy) {
+            importing_evidence = false;
+            evidence_import_error = status;
+            render();
+        }
     } catch (const std::exception& e) {
         modal = false;
         status_text(L"无法选取验收文件夹。 " + widen(e.what()), Tone::warning);
+        evidence_import_error = status;
+        render();
     }
 }
 
@@ -1283,16 +1370,32 @@ void Window::draw_tray_item(const DRAWITEMSTRUCT& item) const {
 
     if (tray_theme) {
         const int item_state = disabled ? (selected ? MPI_DISABLEDHOT : MPI_DISABLED) : (selected ? MPI_HOT : MPI_NORMAL);
-        DrawThemeBackground(tray_theme, dc, MENU_POPUPBACKGROUND, 0, &rc, nullptr);
+        FillRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         if (selected) {
             constexpr int win11_hot_part = 27;   // MENU_POPUPITEM_FOCUSABLE
             constexpr int win11_focus_part = 26; // MENU_POPUPITEMKBFOCUS
             const bool modern = IsThemePartDefined(tray_theme, win11_hot_part, item_state) != FALSE;
             RECT item_rc = rc;
-            if (modern) InflateRect(&item_rc, -scale_menu(3), -1);
-            DrawThemeBackground(tray_theme, dc, modern ? win11_hot_part : MENU_POPUPITEM, item_state, &item_rc, nullptr);
-            if (!no_focus && IsThemePartDefined(tray_theme, win11_focus_part, 1))
-                DrawThemeBackground(tray_theme, dc, win11_focus_part, 1, &item_rc, nullptr);
+            if (modern) {
+                // Windows 11 主题的 part 26/27 外角预烘了 #F9F9F9 底色，纯白背景上改画圆角高亮底色避免角部色差。
+                InflateRect(&item_rc, -scale_menu(3), -1);
+                const COLORREF hover_fill = disabled ? RGB(246, 246, 246) : RGB(240, 240, 240);
+                const COLORREF hover_border = !no_focus
+                    ? (disabled ? RGB(176, 176, 176) : RGB(128, 128, 128))
+                    : hover_fill;
+                const int diameter = scale_menu(8);
+                const auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+                const auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+                SetDCBrushColor(dc, hover_fill);
+                SetDCPenColor(dc, hover_border);
+                RoundRect(dc, item_rc.left, item_rc.top, item_rc.right, item_rc.bottom, diameter, diameter);
+                SelectObject(dc, old_pen);
+                SelectObject(dc, old_brush);
+            } else {
+                DrawThemeBackground(tray_theme, dc, MENU_POPUPITEM, item_state, &item_rc, nullptr);
+                if (!no_focus && IsThemePartDefined(tray_theme, win11_focus_part, 1))
+                    DrawThemeBackground(tray_theme, dc, win11_focus_part, 1, &item_rc, nullptr);
+            }
         }
         if (checked) {
             SIZE check_size{};
@@ -1381,7 +1484,7 @@ void Window::tray_menu(POINT point, bool refresh) {
     const std::uint16_t active = fresh && selected ? devices.at(*selected).snapshot.active_sector : 0;
     SetForegroundWindow(hwnd);
     modal = true;
-    const TrayMenuCornerHook corner_hook;
+    const TrayMenuHook menu_hook(tray_theme != nullptr);
     const auto command = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                                             point.x, point.y, hwnd, nullptr));
     modal = false;
@@ -1562,29 +1665,52 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
     case WM_CTLCOLORLISTBOX: {
         auto dc = reinterpret_cast<HDC>(w);
         const auto child = reinterpret_cast<HWND>(l);
-        const bool field = message_id != WM_CTLCOLORSTATIC ||
-            (GetDlgCtrlID(child) >= dpi_value_first && GetDlgCtrlID(child) < dpi_value_first + 5);
+        const auto id = GetDlgCtrlID(child);
+        if (id >= dpi_value_first && id < dpi_value_first + 5) {
+            const auto index = static_cast<unsigned>(id - dpi_value_first);
+            const bool read_only = !IsWindowEnabled(child) || (GetWindowLongPtrW(child, GWL_STYLE) & ES_READONLY);
+            const auto face = read_only ? color.read_only : color.field;
+            SetTextColor(dc, dpi_tint(index));
+            SetBkColor(dc, face);
+            SetDCBrushColor(dc, face);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
+        const bool field = message_id != WM_CTLCOLORSTATIC;
         const auto label = std::find(dpi_labels.begin(), dpi_labels.end(), child);
         const auto state = std::find(dpi_states.begin(), dpi_states.end(), child);
+        const bool dpi_card_label = label != dpi_labels.end() || state != dpi_states.end();
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
             child == mapping_preview || child == rate_current || child == modifier_label ||
-            child == close_label || child == settings_notice || label != dpi_labels.end() || state != dpi_states.end();
-        const auto id = GetDlgCtrlID(child);
-        const bool dpi_input = id >= dpi_value_first && id < dpi_value_first + 5;
-        const bool read_only = dpi_input && (!IsWindowEnabled(child) || (GetWindowLongPtrW(child, GWL_STYLE) & ES_READONLY));
+            child == close_label || child == settings_notice || child == evidence_label ||
+            child == evidence_status || child == evidence_directory;
         COLORREF text_color = color.text;
         if (state != dpi_states.end()) {
             const auto index = static_cast<std::size_t>(state - dpi_states.begin());
-            text_color = !dpi_valid[index] ? color.warning : applied_dpi_slot() == index ? color.accent : color.secondary;
+            text_color = !dpi_valid[index] ? color.warning :
+                draft && !draft->dpi.values[index] ? color.disabled :
+                applied_dpi_slot() == index && !color.high_contrast ? color.accent : color.secondary;
         } else if (label != dpi_labels.end()) text_color = dpi_tint(static_cast<unsigned>(label - dpi_labels.begin()));
-        else if (id >= dpi_value_first && id < dpi_value_first + 5) text_color = dpi_tint(static_cast<unsigned>(id - dpi_value_first));
         else if (child == this->message) text_color = status_warning || dirty() ? color.warning :
             tone == Tone::ok || tone == Tone::clean ? color.ok : color.secondary;
         else if (child == settings_notice) text_color = color.warning;
-        else if (child == summary || child == page_hint || child == device_label || child == profile_label) text_color = color.secondary;
+        else if (child == summary || child == page_hint || child == device_label || child == profile_label ||
+                 child == evidence_status || child == evidence_directory) text_color = color.secondary;
         SetTextColor(dc, text_color);
-        SetBkColor(dc, read_only ? color.read_only : field ? color.field : panel ? color.panel : color.bg);
-        return reinterpret_cast<LRESULT>(read_only ? read_only_brush : field ? field_brush : panel ? panel_brush : bg_brush);
+        if (dpi_card_label) {
+            const auto card_index = static_cast<unsigned>(
+                label != dpi_labels.end() ? label - dpi_labels.begin() : state - dpi_states.begin());
+            const auto card_face = dpi_card_surface(card_index);
+            SetBkColor(dc, card_face);
+            SetDCBrushColor(dc, card_face);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
+        if (!field && panel) {
+            const bool dpi_page = shows_dpi_page();
+            SetBkColor(dc, dpi_page ? color.dpi_panel : color.panel);
+            return reinterpret_cast<LRESULT>(dpi_page ? dpi_panel_brush : panel_brush);
+        }
+        SetBkColor(dc, field ? color.field : color.bg);
+        return reinterpret_cast<LRESULT>(field ? field_brush : bg_brush);
     }
     case WM_MEASUREITEM: {
         auto& item = *reinterpret_cast<MEASUREITEMSTRUCT*>(l);

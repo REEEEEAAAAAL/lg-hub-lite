@@ -4,7 +4,6 @@
   <a href="README.md">简体中文</a> | English
 </p>
 
-
 <p align="center">
   Lightweight native Win32 (C++20) onboard profile editor for Logitech G502 mice on 64-bit Windows 10/11
 </p>
@@ -26,14 +25,35 @@ The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). You can
 ## Screenshots
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/dpi.png" alt="DPI settings showing five sensitivity stages and the active stage" width="820">
+  <img src="docs/images/dpi.png" alt="DPI settings showing five sensitivity stages and the active stage" width="740">
 </p>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/button-mapping.png" alt="Primary-layer button mapping with a G502 X LIGHTSPEED diagram and binding controls" width="640">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="System tray menu showing the battery level, the active DPI stage, and the profile switcher" width="155">
+  <sub>DPI settings view (the screenshots show the current Win32 interface with sample device data).</sub>
 </p>
 
-The screenshots show the current Win32 interface with sample device data.
+<details>
+<summary>More screenshots (button mapping &amp; system tray menu)</summary>
+
+<table>
+  <tr>
+    <td align="center" width="72%"><b>Primary-Layer Button Mapping</b></td>
+    <td align="center" width="28%"><b>System Tray Menu</b></td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/button-mapping.png" alt="Primary-layer button mapping with a G502 X LIGHTSPEED diagram and binding controls" width="100%">
+    </td>
+    <td align="center">
+      <img src="docs/images/tray.png" alt="System tray menu showing the battery level, the active DPI stage, and the profile switcher" width="224">
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <sub>Hovering over the system tray icon shows the current battery level, and the tray menu supports viewing the current battery level, switching DPI stages, and switching onboard profiles.</sub>
+</p>
+
+</details>
 
 ## Components
 
@@ -72,10 +92,10 @@ G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSP
 
 ## Getting started
 
-Download and extract `lg-hub-lite-v0.1.0-win64.zip` from [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. Run `Get-FileHash .\lg-hub-lite-v0.1.0-win64.zip -Algorithm SHA256` in PowerShell and compare it with `SHA256SUMS.txt` from the same release.
+Download and extract `lg-hub-lite-v0.1.1-win64.zip` from [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. Run `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` in PowerShell and compare it with `SHA256SUMS.txt` from the same release.
 
 1. **Connect and read.** Plug in the USB cable or receiver, run `LG Hub Lite.exe` from the portable folder, and select your mouse under **设备连接** (Device connection). If a wireless mouse is asleep, wake it and select **重新读取** (Reload). You can stop here for read-only inspection.
-2. **Enable saving.** Close G HUB, OMM, and Logitech Gaming Software. Prepare the validation folder for this mouse using `lghub-lite-cli.exe` as described under [Device writes and recovery](#device-writes-and-recovery), then select **选取验收文件夹** (Choose validation folder) in the GUI. The chosen path is remembered for the current Windows user.
+2. **Enable saving.** Close G HUB, OMM, and Logitech Gaming Software. Prepare the validation folder for this mouse using `lghub-lite-cli.exe` as described under [Device writes and recovery](#device-writes-and-recovery), then open **应用设置** (App settings) in the upper-right corner and select **选取验收文件夹** (Choose validation folder). The chosen path is remembered for the current Windows user.
 3. **Edit and save.** Choose the target profile under **编辑配置** (Profile to edit), adjust settings, and select **保存到鼠标** (Save to mouse). A successful save activates the edited profile and selected DPI stage. If the mouse is in host mode, the app asks for confirmation before switching to onboard mode.
 
 ## Device writes and recovery

@@ -435,9 +435,22 @@ void check_native_controls() {
     app.theme();
     app.create_view();
     const auto shown = [](HWND child) { return (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0; };
+    const auto bounds = [](HWND child) {
+        RECT rect{};
+        GetWindowRect(child, &rect);
+        return rect;
+    };
+    const auto caption = [](HWND child) {
+        const int length = GetWindowTextLengthW(child);
+        std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
+        text.resize(static_cast<std::size_t>(GetWindowTextW(child, text.data(), length + 1)));
+        return text;
+    };
     const auto selector = app.control(device_id);
+    const auto evidence_button = app.control(evidence_id);
     app.render();
-    check(shown(selector) && !IsWindowEnabled(selector), "Empty device selector should stay visible");
+    check(shown(selector) && !IsWindowEnabled(selector) && !shown(evidence_button),
+          "The editor should show the empty device selector and hide the evidence picker");
     read(app, sample());
     check(shown(selector) && IsWindowEnabled(selector) && SendMessageW(selector, CB_GETCOUNT, 0, 0) == 1,
           "A single device should still be selectable from the dropdown");
@@ -457,27 +470,72 @@ void check_native_controls() {
         RECT chart{}, label{};
         GetWindowRect(app.dpi_track, &chart);
         GetWindowRect(app.dpi_labels[1], &label);
-        const auto outside = label.top - chart.bottom;
+        const auto outside = (label.top - app.scale(6)) - chart.bottom;
         const auto inside = chart.bottom - chart.top - app.dpi_axis_y - app.scale(27);
         check(outside >= app.scale(8) && outside <= app.scale(22) && std::abs(inside - outside) <= 2,
-              "DPI ruler padding should balance the space above the stage labels at every window size");
+              "DPI ruler padding should balance the space above the stage cards at every window size");
     };
     check_track_spacing();
-    RECT edit_box{};
-    GetWindowRect(edit, &edit_box);
-    check(std::abs((label_box.left + label_box.right) - (edit_box.left + edit_box.right)) <= 1,
-          "The DPI slot label should center over the number input");
-    RECT state_box{};
-    GetWindowRect(app.dpi_states[1], &state_box);
-    check(state_box.left - label_box.right == app.scale(4) && state_box.top == label_box.top,
-          "The DPI slot status should follow the centered slot label");
+    const auto check_dpi_grouping = [&] {
+        for (unsigned i = 0; i < app.dpi_fields.size(); ++i) {
+            const auto field = bounds(app.dpi_fields[i]), name = bounds(app.dpi_labels[i]), state = bounds(app.dpi_states[i]);
+            const auto toggle = bounds(app.control(dpi_enable_first + static_cast<int>(i)));
+            check(name.left == field.left && name.right == field.right &&
+                  state.left == toggle.left && state.right == toggle.right &&
+                  (GetWindowLongPtrW(app.dpi_labels[i], GWL_STYLE) & SS_TYPEMASK) == SS_CENTER &&
+                  (GetWindowLongPtrW(app.dpi_states[i], GWL_STYLE) & SS_TYPEMASK) == SS_CENTER &&
+                  name.top == state.top && name.bottom <= field.top &&
+                  field.top - name.bottom <= app.scale(6) &&
+                  std::abs((app.scale(6) - 1) - (field.top - name.bottom)) <= 2 &&
+                  field.top == toggle.top && field.bottom == toggle.bottom &&
+                  std::abs(toggle.left - field.right - app.scale(2)) <= 1,
+                  "Stage name and status should center vertically between the card border and input");
+            if (i + 1 < app.dpi_fields.size())
+                check(bounds(app.dpi_fields[i + 1]).left - toggle.right >= app.scale(20),
+                      "The gaps between DPI groups should be wider than the gap inside a group");
+        }
+    };
+    check_dpi_grouping();
+    const auto toggle = app.control(dpi_enable_first + 1);
+    const auto dpi_input = app.control(dpi_value_first + 1);
+    check(hit_center(toggle) == toggle && GetNextDlgTabItem(app.hwnd, dpi_input, FALSE) == toggle &&
+          caption(toggle) == L"启用第 2 档" && SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED,
+          "The DPI switch should follow its input in tab order and expose its native checked state");
+    const auto press_space = [](HWND child) {
+        SendMessageW(child, WM_KEYDOWN, VK_SPACE, 0);
+        SendMessageW(child, WM_KEYUP, VK_SPACE, 0);
+    };
+    press_space(toggle);
+    check(!IsWindowEnabled(dpi_input) && !app.draft->dpi.values[1] &&
+          SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_UNCHECKED && caption(app.dpi_states[1]) == L"已禁用",
+          "Space should disable the DPI slot and synchronize its native control state");
+    press_space(toggle);
+    check(IsWindowEnabled(dpi_input) && app.draft->dpi.values[1] == 1500 &&
+          SendMessageW(toggle, BM_GETCHECK, 0, 0) == BST_CHECKED,
+          "Space should re-enable the DPI slot at its prior value");
+    const auto applied_toggle = app.control(dpi_enable_first + 3);
+    press_space(applied_toggle);
+    check(app.draft->dpi.values[3] == 3500 && SendMessageW(applied_toggle, BM_GETCHECK, 0, 0) == BST_CHECKED,
+          "A referenced DPI slot must stay enabled and checked after a rejected toggle");
+    app.status_text(L"已读取设备配置。", Tone::clean);
     const auto dc = GetDC(edit);
     SendMessageW(app.hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(edit));
     const auto input_tint = GetTextColor(dc);
     SendMessageW(app.hwnd, WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(app.dpi_labels[1]));
     const auto label_tint = GetTextColor(dc);
+    const auto label_face = GetBkColor(dc);
+    SendMessageW(app.hwnd, WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(app.dpi_states[1]));
+    const auto state_face = GetBkColor(dc);
+    SendMessageW(app.hwnd, WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(dc), reinterpret_cast<LPARAM>(app.dpi_labels[3]));
+    const auto active_face = GetBkColor(dc);
     ReleaseDC(edit, dc);
     check(input_tint == app.dpi_tint(1) && label_tint == input_tint, "DPI field and label differ from the track color");
+    check(label_face == app.color.dpi_card && state_face == label_face &&
+          (app.color.high_contrast || (label_face != app.color.dpi_panel && label_face != app.color.field)),
+          "DPI labels should share a card surface distinct from the panel and input in the default theme");
+    check(active_face == app.dpi_card_surface(3) &&
+          (app.color.high_contrast || (active_face != app.color.dpi_card && app.dpi_card_border(3) != app.color.divider)),
+          "The applied DPI stage card should stand out from inactive stages");
     const auto click_edit = [&](unsigned position, unsigned expected) {
         const auto point = SendMessageW(edit, EM_POSFROMCHAR, position, 0);
         SendMessageW(edit, WM_LBUTTONDOWN, MK_LBUTTON, point);
@@ -489,6 +547,9 @@ void check_native_controls() {
     click_edit(1, 4);
     while (app.worker.joinable()) app.accept_result();
     check(app.applied_dpi_slot() == 1 && backend.sensor == 1500, "Clicking the DPI input did not preview");
+    check(app.color.high_contrast ||
+          (app.dpi_card_surface(1) != app.color.dpi_card && app.dpi_card_surface(3) == app.color.dpi_card),
+          "Previewing another DPI slot should move the active card highlight");
     click_edit(3, 3);
     SendMessageW(edit, EM_SETSEL, 1, 2);
     SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"8"));
@@ -554,16 +615,23 @@ void check_native_controls() {
     check(!app.scroll_x && !app.scroll_y && fully_visible(app.control(device_id)), "Scrolling did not return to the device selector");
     resize(Window::min_client_width, Window::min_client_height, 144);
     check_track_spacing();
+    check_dpi_grouping();
     check(!scrollbars() && fully_visible(save), "The compact layout still scrolls or clips Save at its minimum size");
-
-    const auto bounds = [](HWND child) {
-        RECT rect{};
-        GetWindowRect(child, &rect);
-        return rect;
+    const auto check_toolbar = [&] {
+        const auto device = bounds(selector), profile = bounds(app.control(profile_id)), activate = bounds(app.control(activate_id));
+        const auto width = activate.right - device.left;
+        check(device.top == profile.top && profile.top == activate.top &&
+              profile.left - device.right >= app.scale(7) && activate.left - profile.right >= app.scale(7) &&
+              device.right - device.left < width * 56 / 100 && profile.right - profile.left >= app.scale(150) &&
+              activate.right - activate.left >= app.scale(136) && !shown(evidence_button),
+              "The editor toolbar should have room for all three daily controls");
     };
+    check_toolbar();
+
     const auto before = bounds(app.dpi_track);
     resize(Window::min_client_width, 920, 144);
     check_track_spacing();
+    check_dpi_grouping();
     const auto after = bounds(app.dpi_track);
     const auto options = bounds(app.control(default_id));
     const auto footer = bounds(app.message);
@@ -580,6 +648,7 @@ void check_native_controls() {
     check(bounds(app.control(top_view_id)).top > bounds(app.mouse_body).bottom,
           "The diagram view switch should be below the mouse");
     resize(1260, 920, 144);
+    check_toolbar();
     const auto diagram = bounds(app.mouse_body);
     const auto binding = bounds(app.control(slot_id));
     const auto mapping_panel = bounds(app.page_title);
@@ -633,10 +702,44 @@ void check_native_controls() {
           std::abs((gear_rect.left + gear_rect.right) - (battery.left + battery.right)) <= app.scale(1),
           "Settings should be reachable directly below the battery");
     app.draft->rate_hz = 500;
+    app.evidence.reset();
+    app.render();
+    const auto restore = app.control(restore_id);
+    check(!shown(evidence_button) && !IsWindowEnabled(save) && !IsWindowEnabled(restore) &&
+          caption(app.message).find(L"右上角「应用设置」选取验收文件夹") != std::wstring::npos,
+          "A missing record should block both writes and direct the editor to settings");
+    resize(630, 490, 120);
     SendMessageW(gear, BM_CLICK, 0, 0);
     check(app.showing_settings && shown(close) && shown(startup) && !shown(app.control(save_id)) &&
           !shown(app.control(rate_first)) && app.dirty(), "Opening settings should preserve the mouse draft");
     check(!shown(app.settings_notice), "Settings should leave no space for an empty warning");
+    check(shown(evidence_button) && shown(app.evidence_status) && !shown(app.evidence_directory) &&
+          GetNextDlgTabItem(app.hwnd, close, FALSE) == startup &&
+          GetNextDlgTabItem(app.hwnd, startup, FALSE) == evidence_button &&
+          caption(app.evidence_status).starts_with(L"尚未载入"),
+          "The settings evidence picker should be in the tab order after the startup preference");
+    app.reveal_focus(evidence_button);
+    check(fully_visible(evidence_button), "The evidence picker cannot be reached in a narrow viewport");
+    resize(Window::min_client_width, Window::min_client_height, 144);
+    check(!scrollbars() && fully_visible(evidence_button), "The compact settings page clips the evidence picker");
+
+    const std::filesystem::path evidence_path{L"fixture\\verified mouse"};
+    complete(app, ImportedEvidence{proof(other), evidence_path, true});
+    check(caption(app.evidence_status).find(L"不匹配") != std::wstring::npos &&
+          caption(app.evidence_directory) == evidence_path.wstring() && shown(app.evidence_directory) &&
+          caption(app.message).find(L"应用设置") != std::wstring::npos &&
+          !IsWindowEnabled(save) && !IsWindowEnabled(restore),
+          "A loaded record for a different mouse should show its path and keep both writes blocked");
+    app.importing_evidence = true;
+    complete(app, Failure{L"fixture import failure", {}});
+    check(caption(app.evidence_status).find(L"fixture import failure") != std::wstring::npos &&
+          caption(app.evidence_directory) == evidence_path.wstring(),
+          "The settings page should report failed imports and preserve the previous directory");
+    app.importing_evidence = true;
+    complete(app, ImportedEvidence{proof(sample()), evidence_path, true});
+    check(shown(evidence_button) && caption(evidence_button) == L"更换验收文件夹" &&
+          caption(app.evidence_status).find(L"适用于当前鼠标") != std::wstring::npos,
+          "Importing matching evidence should show a usable record and a replacement action");
 
     // 原生列表的确认通知与鼠标选择走同一持久化入口。
     const auto choose_close = [&](int index) {
@@ -662,8 +765,10 @@ void check_native_controls() {
     check(backend.saved_startup == false && app.settings_error.empty() && !shown(app.settings_notice),
           "A successful retry should clear and hide the startup warning");
     SendMessageW(app.control(settings_back_id), BM_CLICK, 0, 0);
-    check(!app.showing_settings && app.page == Page::rate && shown(app.control(save_id)) && app.dirty(),
-          "Returning from settings should restore the editor tab and preserve the mouse draft");
+    check(!app.showing_settings && app.page == Page::rate && shown(save) && app.dirty() &&
+          !shown(evidence_button) && !shown(app.evidence_status) && !shown(app.evidence_directory) &&
+          IsWindowEnabled(save) && IsWindowEnabled(restore) && !backend.last_write,
+          "Returning from settings should restore the editor tab, preserve the draft and unlock both actions");
 
     app.has_tray = true;
     SendMessageW(app.hwnd, WM_CLOSE, 0, 0);
@@ -686,7 +791,7 @@ void check_native_controls() {
 
 }
 
-/** 验证托盘菜单及子菜单在真实测量与绘制路径下保持左右边距对称，且不会回退为旧式右侧/底部阴影。 */
+/** 验证托盘菜单及子菜单在真实测量与绘制路径下保持左右边距对称、纯白表面和浅色边框，且不回退为旧式阴影。 */
 void check_tray_menu_symmetry() {
     Backend backend;
     backend.charge = BatteryStatus{46, false};
@@ -696,15 +801,26 @@ void check_tray_menu_symmetry() {
     check(app.hwnd != nullptr, "Cannot create tray menu fixture window");
     struct FixtureWindow { HWND handle; ~FixtureWindow() { DestroyWindow(handle); } } fixture{app.hwnd};
 
+    DWORD corner = DWMWCP_ROUNDSMALL;
+    const bool round_small_supported = SUCCEEDED(DwmSetWindowAttribute(
+        app.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner)));
+    constexpr COLORREF border_color = RGB(230, 230, 230);
+    const bool dwm_border_supported = round_small_supported && SUCCEEDED(DwmSetWindowAttribute(
+        app.hwnd, DWMWA_BORDER_COLOR, &border_color, sizeof(border_color)));
+
     struct ProbeState {
         Window& app;
+        bool dwm_border_supported = false;
         int main_rc_width = 0;
         int sub_rc_width = 0;
         int main_expected = 0;
         int sub_expected = 0;
+        int sampled_menus = 0;
+        bool saw_theme = false;
         bool opened_sub = false;
         bool saw_legacy_shadow = false;
-    } probe{app};
+        bool white_surface_ok = true;
+    } probe{app, dwm_border_supported};
 
     SetWindowSubclass(app.hwnd, [](HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ctx) -> LRESULT {
         auto& state = *reinterpret_cast<ProbeState*>(ctx);
@@ -738,6 +854,41 @@ void check_tray_menu_symmetry() {
                 }
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&state.saw_legacy_shadow));
+
+            const auto inspect_menu_surface = [&](HWND menu) {
+                if (!state.app.tray_theme) return;
+                state.saw_theme = true;
+                RECT rc{};
+                if (!GetWindowRect(menu, &rc)) return;
+                const int width = static_cast<int>(rc.right - rc.left);
+                const int height = static_cast<int>(rc.bottom - rc.top);
+                if (width < 8 || height < 8) return;
+                const auto sdc = GetDC(nullptr);
+                if (!sdc) return;
+                const auto mdc = CreateCompatibleDC(sdc);
+                const auto bmp = CreateCompatibleBitmap(sdc, width, height);
+                if (mdc && bmp) {
+                    const auto old = SelectObject(mdc, bmp);
+                    if (PrintWindow(menu, mdc, 0)) {
+                        ++state.sampled_menus;
+                        constexpr COLORREF white = RGB(255, 255, 255);
+                        const COLORREF expected_outer = state.dwm_border_supported ? white : border_color;
+                        const bool outer_ok = GetPixel(mdc, 0, 0) == expected_outer;
+                        const bool inner_ok = GetPixel(mdc, 1, 1) == white &&
+                            GetPixel(mdc, 2, 2) == white &&
+                            GetPixel(mdc, width / 2, 1) == white &&
+                            GetPixel(mdc, width / 2, height - 2) == white &&
+                            GetPixel(mdc, width / 2, 3) == white &&
+                            GetPixel(mdc, 3, height / 2) == white;
+                        if (!outer_ok || !inner_ok) state.white_surface_ok = false;
+                    }
+                    SelectObject(mdc, old);
+                }
+                if (bmp) DeleteObject(bmp);
+                if (mdc) DeleteDC(mdc);
+                ReleaseDC(nullptr, sdc);
+            };
+
             if (!state.opened_sub) {
                 state.opened_sub = true;
                 EnumThreadWindows(GetCurrentThreadId(), [](HWND menu, LPARAM) -> BOOL {
@@ -754,6 +905,16 @@ void check_tray_menu_symmetry() {
                 }, 0);
                 return 0;
             }
+            struct MenuCollector {
+                const decltype(inspect_menu_surface)& inspect;
+            } collector{inspect_menu_surface};
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND menu, LPARAM param) -> BOOL {
+                wchar_t name[16]{};
+                if (!IsWindowVisible(menu) || !GetClassNameW(menu, name, 16) ||
+                    std::wcscmp(name, L"#32768") != 0) return TRUE;
+                reinterpret_cast<MenuCollector*>(param)->inspect(menu);
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&collector));
             KillTimer(hwnd, 99);
             PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
             return 0;
@@ -770,10 +931,9 @@ void check_tray_menu_symmetry() {
           "Main tray menu width drifted from symmetric target");
     check(probe.sub_rc_width > 0 && std::abs(probe.sub_rc_width - probe.sub_expected) <= 2,
           "Tray profile submenu width drifted from symmetric target");
+    check(!probe.saw_theme || (probe.sampled_menus >= 2 && probe.white_surface_ok),
+          "Tray menu and submenu should paint pure white client and non-client surface");
     // 在支持 DWMWCP_ROUNDSMALL 的 Windows 11 上，不得退回到仅偏右下角的旧式 SysShadow。
-    DWORD corner = DWMWCP_ROUNDSMALL;
-    const bool round_small_supported = SUCCEEDED(DwmSetWindowAttribute(
-        app.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner)));
     check(!round_small_supported || !probe.saw_legacy_shadow,
           "Owner-drawn tray menu fell back to the directional legacy SysShadow");
 }

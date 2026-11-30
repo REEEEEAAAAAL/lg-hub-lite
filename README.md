@@ -16,6 +16,7 @@
   <a href="#参与贡献">参与贡献</a> ·
   <a href="#许可说明">许可说明</a>
 </p>
+
 LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置罗技 G502 系列鼠标的板载内存，无需安装或后台常驻 Logitech G HUB / Onboard Memory Manager（OMM）。
 
 默认构建启用写入能力（`LGH_ENABLE_DEVICE_WRITES=ON`）。加载本机验收材料前，可以查看配置并在设备条件允许时试调实时 DPI。保存、恢复和托盘切换需要两份匹配的只读快照及实机核对的验收记录。每次持久写入前，程序会自动备份完整板载配置到 `%LOCALAPPDATA%\LGHubLite\backups`，写后逐字节校验。纯只读构建可禁用设备写入与 DPI 试用。
@@ -23,14 +24,35 @@ LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置罗技 G502 系列
 ## 界面截图
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/dpi.png" alt="DPI 设置主界面，显示五个灵敏度档位和当前生效档" width="820">
+  <img src="docs/images/dpi.png" alt="DPI 设置主界面，显示五个灵敏度档位和当前生效档" width="740">
 </p>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/button-mapping.png" alt="普通层按键映射页，显示 G502 X LIGHTSPEED 的按键图和绑定控件" width="640">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="系统托盘菜单，显示当前电量、当前 DPI 档位和切换配置入口" width="155">
+  <sub>DPI 灵敏度主界面（以上截图由当前 Win32 界面显示示例设备数据生成）。</sub>
 </p>
 
-截图由当前 Win32 界面显示示例设备数据生成。
+<details>
+<summary>查看更多界面（普通层按键映射与系统托盘菜单）</summary>
+
+<table>
+  <tr>
+    <td align="center" width="72%"><b>普通层按键映射</b></td>
+    <td align="center" width="28%"><b>系统托盘菜单</b></td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/button-mapping.png" alt="普通层按键映射页，显示 G502 X LIGHTSPEED 的按键图和绑定控件" width="100%">
+    </td>
+    <td align="center">
+      <img src="docs/images/tray.png" alt="系统托盘菜单，显示当前电量、当前 DPI 档位和切换配置入口" width="224">
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <sub>鼠标悬浮在系统托盘图标上方可显示当前电量，托盘菜单支持查看当前电量、切换 DPI 档位与板载配置。</sub>
+</p>
+
+</details>
 
 ## 包含程序
 
@@ -69,10 +91,10 @@ G502 HERO 包括使用相同设备 ID 的 SE、K/DA 等版本。G502 X LIGHTSPEE
 
 ## 开始使用
 
-从 [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases) 下载并解压 `lg-hub-lite-v0.1.0-win64.zip`。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。可用 PowerShell 的 `Get-FileHash .\lg-hub-lite-v0.1.0-win64.zip -Algorithm SHA256` 与同一 Release 的 `SHA256SUMS.txt` 核对。
+从 [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1) 下载并解压 `lg-hub-lite-v0.1.1-win64.zip`。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。可用 PowerShell 的 `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` 与同一 Release 的 `SHA256SUMS.txt` 核对。
 
 1. **连接并读取。** 接上 USB 数据线或插入接收器，运行便携目录中的 `LG Hub Lite.exe`，在「设备连接」中选择鼠标。无线鼠标休眠时，先移动唤醒再点「重新读取」。只查看当前设置到此即可。
-2. **启用保存。** 关闭 G HUB、OMM 和 Logitech Gaming Software。按[写入与恢复](#写入与恢复)用 `lghub-lite-cli.exe` 为这只鼠标生成双快照与 `acceptance.txt`，再在界面中点击「选取验收文件夹」选择该目录。程序会为当前用户记住路径，后续无需重复选取。
+2. **启用保存。** 关闭 G HUB、OMM 和 Logitech Gaming Software。按[写入与恢复](#写入与恢复)用 `lghub-lite-cli.exe` 为这只鼠标生成双快照与 `acceptance.txt`，再打开右上角「应用设置」，点击「选取验收文件夹」选择该目录。程序会为当前用户记住路径，后续无需重复选取。
 3. **编辑并保存。** 在「编辑配置」中选择目标配置，调整设置后点「保存到鼠标」。保存成功后，目标配置和所选 DPI 档位立即生效。鼠标处于主机模式时，程序会先请求确认切换到板载模式。
 
 ## 写入与恢复

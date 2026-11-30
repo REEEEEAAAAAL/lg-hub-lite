@@ -84,6 +84,8 @@ struct Window {
     std::optional<Evidence> evidence;
     std::filesystem::path evidence_path;
     std::wstring evidence_note;
+    bool importing_evidence = false;
+    std::wstring evidence_import_error;
     std::optional<std::uint16_t> damaged;
     std::uint16_t sector = 0;
     std::optional<EditorDraft> draft;
@@ -94,24 +96,25 @@ struct Window {
     MouseView mouse_view = MouseView::top;
     std::wstring status;
     Tone tone = Tone::normal;
-    bool status_warning = false, save_ready = false;
+    bool status_warning = false;
 
     struct Palette {
-        COLORREF bg, panel, plot, field, raised, read_only, border, divider, text, secondary, disabled;
+        COLORREF bg, panel, dpi_panel, dpi_card, plot, dpi_plot, field, raised, read_only, border, divider, text, secondary, disabled;
         COLORREF accent, on_accent, accent_bg, hover, pressed, warning, ok;
         bool high_contrast;
     } color{};
     std::array<HWND, 220> controls{};
     HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
-         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{};
+         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{},
+         evidence_label{}, evidence_status{}, evidence_directory{};
     std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};
     std::vector<HWND> fonts;
     HFONT normal_font{}, small_font{}, title_font{}, heading_font{}, strong_font{};
     HWND hovered{};
     int scroll_x = 0, scroll_y = 0, wheel_delta = 0;
     bool updating_scrollbars = false;
-    HBRUSH bg_brush{}, panel_brush{}, field_brush{}, read_only_brush{};
+    HBRUSH bg_brush{}, panel_brush{}, dpi_panel_brush{}, field_brush{};
     std::array<HBITMAP, 2> photos{};
     std::vector<std::uint16_t> profiles;
     std::vector<std::uint8_t> dpi_slots;
@@ -165,6 +168,9 @@ struct Window {
     void select_dpi(unsigned index, std::uint16_t value, bool update_text = true);
     void select_mapping(unsigned index);
     COLORREF dpi_tint(unsigned index) const;
+    COLORREF dpi_card_surface(unsigned index) const;
+    COLORREF dpi_card_border(unsigned index) const;
+    bool shows_dpi_page() const { return !showing_settings && page == Page::dpi; }
     void run_preview(DpiPreview);
     /** 等待运行配置核对并结束预览，再继续会改变草稿或设备会话的操作。返回是否已延后。 */
     bool stop_preview(std::function<void()> next);

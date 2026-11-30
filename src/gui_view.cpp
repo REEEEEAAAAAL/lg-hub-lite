@@ -14,8 +14,8 @@ constexpr auto physical = std::to_array<const wchar_t*>({
 constexpr auto modifier_names = std::to_array<const wchar_t*>({
     L"左 Ctrl", L"左 Shift", L"左 Alt", L"左 Win", L"右 Ctrl", L"右 Shift", L"右 Alt", L"右 Win"
 });
-constexpr std::array dpi_colors{RGB(157, 201, 255), RGB(255, 174, 130), RGB(106, 221, 193),
-                                RGB(249, 210, 112), RGB(206, 171, 252)};
+constexpr std::array dpi_colors{RGB(110, 185, 248), RGB(249, 154, 99), RGB(132, 224, 118),
+                                RGB(249, 203, 80), RGB(198, 149, 248)};
 
 // 布局令牌以 96 DPI 逻辑像素定义，主窗口和控件共用。
 constexpr int gutter = 24, inset = 20, gap = 8, row = Window::control_height, quiet_row = 28;
@@ -24,6 +24,8 @@ constexpr int header_divider = 72, nav_top = 148, panel_top = 188, content_top =
 constexpr int status_top_gap = 8, status_action_gap = 6;
 constexpr int settings_top = 92, startup_top = settings_top + 142;
 constexpr int settings_notice_top = startup_top + row + gap, settings_notice_height = 22;
+constexpr int evidence_status_height = 38, evidence_directory_height = 22;
+constexpr int dpi_card_gap = 12, dpi_card_padding = 6, dpi_label_height = 18, dpi_label_gap = 5;
 constexpr int rate_tile_height = 64;
 // 下拉框的顺序独立于注册表中用于兼容旧版本的数值。
 constexpr std::array close_actions{CloseAction::ask, CloseAction::tray, CloseAction::exit, CloseAction::taskbar_and_tray};
@@ -48,7 +50,7 @@ int measure_status(const Window& app, int width) {
 }
 
 struct ViewLayout {
-    int left, right, bottom, status_height, scroll_x, scroll_y;
+    int left, right, bottom, status_height, scroll_x, scroll_y, evidence_y, evidence_status_y;
 
     explicit ViewLayout(const Window& app) : scroll_x(app.scroll_x), scroll_y(app.scroll_y) {
         RECT client{};
@@ -59,6 +61,9 @@ struct ViewLayout {
         right = left + content_width;
         status_height = measure_status(app, content_width);
         bottom = std::max(Window::min_client_height, MulDiv(client.bottom, 96, static_cast<int>(app.dpi)));
+        const bool settings_warning = !app.startup_enabled || !app.settings_error.empty();
+        evidence_y = (settings_warning ? settings_notice_top + settings_notice_height : startup_top + row) + 16;
+        evidence_status_y = evidence_y + row + gap + (app.evidence_path.empty() ? 0 : evidence_directory_height);
     }
 
     int inner_left() const { return left + inset; }
@@ -68,6 +73,16 @@ struct ViewLayout {
     int footer() const { return status_y() - status_top_gap; }
     int panel_bottom() const { return footer() - gap; }
     int rates_y() const { return content_top + 12; }
+    int dpi_options_y() const { return panel_bottom() - inset - row; }
+    int dpi_fields_y() const { return dpi_options_y() - row - (14 + std::min((bottom - Window::min_client_height) / 7, 56)); }
+    int dpi_labels_y() const { return dpi_fields_y() - dpi_label_height - dpi_label_gap; }
+    /** 返回整组的逻辑坐标，卡片四边留白及与下方控件的间距保持一致。 */
+    RECT dpi_card(int index) const {
+        const int total = inner_width() - 4 * dpi_card_gap;
+        const int x = inner_left() + index * dpi_card_gap;
+        return {x + total * index / 5, dpi_labels_y() - dpi_card_padding,
+                x + total * (index + 1) / 5, dpi_fields_y() + row + dpi_card_padding};
+    }
     RECT pixels(const Window& app, int x, int y, int w, int h) const {
         return {app.scale(x - scroll_x), app.scale(y - scroll_y),
                 app.scale(x + w - scroll_x), app.scale(y + h - scroll_y)};
@@ -365,7 +380,28 @@ LRESULT CALLBACK button_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
     return DefSubclassProc(hwnd, message, w, l);
 }
 
-/** 自绘复选框使用现有主题，选中状态和键盘操作由原生 Button 维护。 */
+/** 用滑块位置区分档位开关的两种状态，高对比度下使用系统选中和禁用色。 */
+void paint_dpi_switch(const Window& app, HDC dc, RECT area, COLORREF card_surface,
+                      bool checked, bool enabled, bool hot, bool pressed) {
+    const auto& color = app.color;
+    const int width = app.scale(32), height = app.scale(18);
+    const int x = (area.right - width) / 2, y = (area.bottom - height) / 2;
+    const RECT rail{x, y, x + width, y + height};
+    const auto checked_face = color.high_contrast ? color.accent :
+        mix(color.accent_bg, color.accent, pressed ? 28 : hot ? 18 : 8);
+    const auto face = !enabled ? card_surface : checked ? checked_face :
+        pressed ? color.pressed : hot ? color.hover : color.field;
+    const auto edge = !enabled ? color.disabled : checked && !color.high_contrast && !hot
+        ? mix(color.accent_bg, color.accent, 64) : checked ? color.accent : hot ? color.text : color.border;
+    rounded(dc, rail, height / 2, face, edge);
+    const int pad = app.scale(3), knob = height - 2 * pad;
+    const int knob_x = checked ? rail.right - pad - knob : rail.left + pad;
+    const auto ink = !enabled ? color.disabled : !checked ? color.secondary :
+        color.high_contrast ? color.on_accent : color.accent;
+    rounded(dc, {knob_x, y + pad, knob_x + knob, y + pad + knob}, knob / 2, ink, ink);
+}
+
+/** 自绘外观沿用原生 Button 的选中状态、焦点与按键处理。 */
 LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR owner, DWORD_PTR context) {
     auto& app = *reinterpret_cast<Window*>(owner);
     const auto& palette = *reinterpret_cast<const Window::Palette*>(context);
@@ -376,13 +412,29 @@ LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT
         const auto dc = BeginPaint(hwnd, &paint);
         RECT area{};
         GetClientRect(hwnd, &area);
-        fill(dc, area, palette.panel);
+        const int id = GetDlgCtrlID(hwnd);
+        const bool dpi_switch = id >= dpi_enable_first && id < dpi_enable_first + 5;
+        const auto switch_surface = dpi_switch
+            ? app.dpi_card_surface(static_cast<unsigned>(id - dpi_enable_first))
+            : palette.panel;
+        fill(dc, area, switch_surface);
         const bool checked = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
         const bool enabled = IsWindowEnabled(hwnd) != FALSE;
+        const bool hot = enabled && app.hovered == hwnd;
+        const bool focused = GetFocus() == hwnd && !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+        if (dpi_switch) {
+            const bool pressed = enabled && (SendMessageW(hwnd, BM_GETSTATE, 0, 0) & BST_PUSHED);
+            paint_dpi_switch(app, dc, area, switch_surface, checked, enabled, hot, pressed);
+            if (focused) {
+                InflateRect(&area, -app.scale(2), -app.scale(3));
+                DrawFocusRect(dc, &area);
+            }
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
         const int size = app.scale(16);
         const auto top = (area.bottom - size) / 2;
         const RECT box{0, top, size, top + size};
-        const bool hot = enabled && app.hovered == hwnd;
         rounded(dc, box, app.scale(3), checked ? palette.accent : hot ? palette.hover : palette.field,
                 !enabled ? palette.divider : checked || hot ? palette.accent : palette.border);
         if (checked) {
@@ -398,7 +450,7 @@ LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT
         SetTextColor(dc, enabled ? palette.text : palette.disabled);
         area.left = size + app.scale(8);
         DrawTextW(dc, label, length, &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        if (GetFocus() == hwnd && !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        if (focused) {
             SIZE text{};
             GetTextExtentPoint32W(dc, label, length, &text);
             area.right = std::min(area.right, area.left + text.cx + app.scale(3));
@@ -409,7 +461,7 @@ LRESULT CALLBACK checkbox_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT
         return 0;
     }
     const auto result = DefSubclassProc(hwnd, message, w, l);
-    if (message == BM_SETCHECK || message == WM_ENABLE || message == WM_SETFOCUS ||
+    if (message == BM_SETCHECK || message == BM_SETSTATE || message == WM_ENABLE || message == WM_SETFOCUS ||
         message == WM_KILLFOCUS || message == WM_UPDATEUISTATE)
         InvalidateRect(hwnd, nullptr, FALSE);
     return result;
@@ -432,7 +484,7 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
         const bool read_only = !enabled && selected >= 0;
         const bool focused = enabled && (GetFocus() == hwnd || SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0));
         const auto& color = app.color;
-        const auto surface = in_panel ? color.panel : color.bg;
+        const auto surface = in_panel ? (app.shows_dpi_page() ? color.dpi_panel : color.panel) : color.bg;
         const auto face = read_only ? color.read_only : !enabled ? surface : app.hovered == hwnd ? color.hover : color.field;
         fill(dc, rect, surface);
         relief(dc, rect, app.scale(control_radius), face,
@@ -505,11 +557,17 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
             const auto edit = app.control(dpi_value_first + static_cast<int>(index));
             const bool focused = GetFocus() == edit;
             const bool read_only = !IsWindowEnabled(edit) || (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY);
+            // 输入槽统一使用主题底色，档位色只出现在文字和边框上。
+            const auto face = read_only ? app.color.read_only : app.color.field;
+            auto edge = read_only ? app.color.divider : app.color.border;
+            if (!app.color.high_contrast && app.draft && app.draft->dpi.values[index]) {
+                const auto tint = app.dpi_tint(index);
+                edge = mix(face, tint, app.marker == index ? 69 : 52);
+            }
             const auto border = !app.dpi_valid[index] ? app.color.warning :
-                focused ? app.color.accent : read_only ? app.color.divider : app.color.border;
-            fill(dc, rect, app.color.panel);
-            relief(dc, rect, app.scale(control_radius), read_only ? app.color.read_only : app.color.field,
-                   border, app.color, true);
+                focused ? app.color.accent : edge;
+            fill(dc, rect, app.dpi_card_surface(index));
+            relief(dc, rect, app.scale(control_radius), face, border, app.color, true);
             if (focused) {
                 fill(dc, {rect.left + app.scale(control_radius), rect.bottom - app.scale(3),
                           rect.right - app.scale(control_radius), rect.bottom - 1}, border);
@@ -588,19 +646,23 @@ void Window::theme() {
     if (high_contrast) {
         const auto surface = GetSysColor(COLOR_WINDOW);
         const auto text = GetSysColor(COLOR_WINDOWTEXT);
-        color = {.bg = surface, .panel = surface, .plot = surface, .field = surface, .raised = surface, .read_only = surface,
+        color = {.bg = surface, .panel = surface, .dpi_panel = surface, .dpi_card = surface,
+                 .plot = surface, .dpi_plot = surface,
+                 .field = surface, .raised = surface, .read_only = surface,
                  .border = text, .divider = text, .text = text, .secondary = text, .disabled = GetSysColor(COLOR_GRAYTEXT),
                  .accent = GetSysColor(COLOR_HIGHLIGHT), .on_accent = GetSysColor(COLOR_HIGHLIGHTTEXT),
                  .accent_bg = surface, .hover = surface, .pressed = surface, .warning = text, .ok = text,
                  .high_contrast = true};
     } else {
-        // 输入槽低于面板，按钮高于面板；选中和焦点共用青绿色，档位颜色单独保留。
-        color = {.bg = RGB(11, 16, 22), .panel = RGB(24, 33, 44), .plot = RGB(13, 21, 30),
-                 .field = RGB(16, 26, 37), .raised = RGB(36, 49, 63), .read_only = RGB(21, 29, 39),
-                 .border = RGB(89, 110, 130), .divider = RGB(48, 65, 81), .text = RGB(237, 244, 250),
-                 .secondary = RGB(166, 186, 203), .disabled = RGB(125, 144, 161),
+        // 档位卡片底色介于面板与凸起按钮之间，避免静态容器抢过内部输入槽与按钮的视觉重心。
+        color = {.bg = RGB(10, 16, 24), .panel = RGB(24, 42, 61), .dpi_panel = RGB(21, 36, 52),
+                 .dpi_card = RGB(28, 46, 66),
+                 .plot = RGB(10, 18, 29), .dpi_plot = RGB(9, 16, 26),
+                 .field = RGB(15, 28, 43), .raised = RGB(34, 53, 73), .read_only = RGB(21, 33, 47),
+                 .border = RGB(87, 119, 151), .divider = RGB(48, 72, 96), .text = RGB(255, 255, 255),
+                 .secondary = RGB(217, 228, 240), .disabled = RGB(125, 144, 161),
                  .accent = RGB(96, 223, 204), .on_accent = RGB(8, 36, 36), .accent_bg = RGB(20, 56, 58),
-                 .hover = RGB(43, 63, 79), .pressed = RGB(17, 30, 42),
+                 .hover = RGB(43, 67, 92), .pressed = RGB(19, 34, 50),
                  .warning = RGB(251, 196, 119), .ok = RGB(144, 210, 172), .high_contrast = false};
     }
     const BOOL dark = !high_contrast;
@@ -609,12 +671,12 @@ void Window::theme() {
     DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     if (bg_brush) DeleteObject(bg_brush);
     if (panel_brush) DeleteObject(panel_brush);
+    if (dpi_panel_brush) DeleteObject(dpi_panel_brush);
     if (field_brush) DeleteObject(field_brush);
-    if (read_only_brush) DeleteObject(read_only_brush);
     bg_brush = CreateSolidBrush(color.bg);
     panel_brush = CreateSolidBrush(color.panel);
+    dpi_panel_brush = CreateSolidBrush(color.dpi_panel);
     field_brush = CreateSolidBrush(color.field);
-    read_only_brush = CreateSolidBrush(color.read_only);
 }
 
 void Window::style_checkbox(HWND checkbox, const Palette& palette) {
@@ -670,7 +732,6 @@ void Window::create_view() {
     profile_label = label(L"编辑配置");
     dropdown(profile_id);
     button(activate_id, L"设为生效配置");
-    button(evidence_id, L"选取验收文件夹");
     button(dpi_tab, L"DPI 设置");
     button(mapping_tab, L"按键映射");
     button(rate_tab, L"回报率");
@@ -681,14 +742,18 @@ void Window::create_view() {
     SetWindowSubclass(dpi_track, canvas_proc, 1, reinterpret_cast<DWORD_PTR>(this));
     for (unsigned i = 0; i < 5; ++i) {
         dpi_labels[i] = make(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX);
-        dpi_states[i] = make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
+        dpi_states[i] = make(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX);
         dpi_fields[i] = make(L"STATIC", L"", SS_NOTIFY);
         SetWindowSubclass(dpi_fields[i], canvas_proc, 3 + i, reinterpret_cast<DWORD_PTR>(this));
         auto edit = make(L"EDIT", L"", WS_TABSTOP | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL,
                          dpi_value_first + static_cast<int>(i));
         SendMessageW(edit, EM_SETLIMITTEXT, 5, 0);
         SetWindowSubclass(edit, dpi_edit_proc, 1, reinterpret_cast<DWORD_PTR>(this));
-        button(dpi_enable_first + static_cast<int>(i), L"");
+        const auto toggle_name = L"启用第 " + std::to_wstring(i + 1) + L" 档";
+        // 草稿通过引用检查后才改变勾选状态，仍可用空格或辅助技术操作。
+        const auto toggle = make(L"BUTTON", toggle_name.c_str(), WS_TABSTOP | BS_CHECKBOX,
+                                 dpi_enable_first + static_cast<int>(i));
+        style_checkbox(toggle, color);
     }
     dropdown(default_id);
     dropdown(shift_id);
@@ -721,6 +786,10 @@ void Window::create_view() {
     const auto startup = make(L"BUTTON", L"登录 Windows 时自动启动", WS_TABSTOP | BS_AUTOCHECKBOX, startup_id);
     style_checkbox(startup, color);
     settings_notice = label(L"");
+    evidence_label = make(L"STATIC", L"本机验收记录", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
+    button(evidence_id, L"选取验收文件夹");
+    evidence_status = label(L"");
+    evidence_directory = make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX);
     // 所有可交互控件创建后，再将画布移到底层。背景不能拦截 EDIT 或实物图标注的鼠标命中。
     for (const auto field : dpi_fields)
         SetWindowPos(field, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -745,6 +814,7 @@ void Window::set_fonts() {
         auto font = child == title ? large : child == page_title ? heading :
             child == device_label || child == profile_label || child == message ||
             child == mapping_current || child == mapping_preview || child == settings_notice ||
+            child == evidence_status || child == evidence_directory ||
             std::find(dpi_labels.begin(), dpi_labels.end(), child) != dpi_labels.end() ||
             std::find(dpi_states.begin(), dpi_states.end(), child) != dpi_states.end() ? small : normal;
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -782,21 +852,19 @@ void Window::layout_view() {
     position(battery, view.right - 142, 12, 104, 28);
     position(battery_icon, view.right - 30, 12, 24, 28);
     move(settings_id, view.right - 36, 40, 36, 30);
-    const bool compact = content_width < 740;
-    constexpr int profile_width = 145, activate_width = 122, evidence_width = 142;
-    const int evidence_x = view.right - evidence_width;
-    // 窄窗将验收入口移至导航末端，收起的组合框仍能完整显示设备名和配置状态。
-    const int activate_x = (compact ? view.right : evidence_x - gap) - activate_width;
-    const int profile_x = activate_x - gap - profile_width;
-    const int device_width = profile_x - view.left - gap;
+    const int toolbar_width = view.right - view.left - 2 * gap;
+    const int device_width = toolbar_width * 53 / 100;
+    const int activate_width = std::clamp(toolbar_width * 22 / 100, 136, 200);
+    const int profile_width = toolbar_width - device_width - activate_width;
+    const int profile_x = view.left + device_width + gap;
+    const int activate_x = view.right - activate_width;
     position(device_label, view.left, 82, device_width, 18);
     position(profile_label, profile_x, 82, profile_width, 18);
     move(device_id, view.left, 102, device_width, 225);
     // 收起时与配置控件共用一行，展开时为完整型号和连接方式留出空间。
-    SendMessageW(control(device_id), CB_SETDROPPEDWIDTH, scale(410), 0);
+    SendMessageW(control(device_id), CB_SETDROPPEDWIDTH, scale(std::max(410, device_width)), 0);
     move(profile_id, profile_x, 102, profile_width, 215);
     move(activate_id, activate_x, 102, activate_width);
-    move(evidence_id, evidence_x, compact ? nav_top : 102, evidence_width, compact ? 31 : row);
     for (int i = 0; i < 3; ++i)
         move(dpi_tab + i, view.left + i * (108 + 4), nav_top, 108, 31);
     position(page_title, inner, showing_settings ? settings_top + 20 : panel_top + 14,
@@ -806,51 +874,45 @@ void Window::layout_view() {
     move(close_action_id, inner + content_width - 316, settings_top + 76, 316, 188);
     move(startup_id, inner, startup_top, content_width);
     position(settings_notice, inner, settings_notice_top, content_width, settings_notice_height);
+    constexpr int evidence_button_width = 154;
+    position(evidence_label, inner, view.evidence_y, content_width - evidence_button_width - gap, row);
+    move(evidence_id, view.right - inset - evidence_button_width, view.evidence_y, evidence_button_width);
+    position(evidence_directory, inner, view.evidence_y + row + gap, content_width, evidence_directory_height);
+    position(evidence_status, inner, view.evidence_status_y, content_width, evidence_status_height);
     position(page_hint, inner, panel_top + 44, content_width, 22);
 
     const int extra = view.bottom - min_client_height;
-    const int options_y = view.panel_bottom() - inset - row;
-    const int fields_y = options_y - row - (14 + std::min(extra / 7, 56));
-    const int labels_y = fields_y - 22 - std::min(extra / 18, 18);
+    const int options_y = view.dpi_options_y();
+    const int fields_y = view.dpi_fields_y();
+    const int labels_y = view.dpi_labels_y();
     const int chart_y = content_top;
-    // 将刻度读数与档位名称之间的留白平分到边框内外，缩放时保留节点和引线的空间。
+    // 将刻度读数与档位卡片之间的留白平分到边框内外，缩放时保留节点和引线的空间。
     const int chart_gap = 8 + std::min(extra / 20, 14);
-    const int chart_bottom = labels_y - chart_gap;
+    const int chart_bottom = view.dpi_card(0).top - chart_gap;
     constexpr int tick_caption_bottom = 27; // 从轴线到刻度读数区域底部的逻辑像素。
     dpi_axis_y = scale(chart_bottom - chart_y - chart_gap - tick_caption_bottom);
     position(dpi_track, inner, chart_y, content_width, chart_bottom - chart_y);
 
-    const int field_total = content_width - 4 * gap;
     const auto dc = GetDC(hwnd);
     const auto old_font = SelectObject(dc, normal_font);
     TEXTMETRICW metric{};
     GetTextMetricsW(dc, &metric);
-    SelectObject(dc, small_font);
     const auto edit_height = static_cast<int>(metric.tmHeight) + scale(2);
-    constexpr int toggle_width = 44;
+    constexpr int toggle_width = 42, field_inset = dpi_card_padding, inner_gap = 2;
     for (int i = 0; i < 5; ++i) {
-        const int x = inner + i * gap + field_total * i / 5;
-        const int cell = field_total * (i + 1) / 5 - field_total * i / 5;
+        const auto card = view.dpi_card(i);
+        const int x = card.left + field_inset, right = card.right - field_inset;
         const auto index = static_cast<std::size_t>(i);
-        const int box_width = cell - gap - toggle_width;
-        const auto label_area = view.pixels(*this, x, labels_y, box_width, 21);
-        const auto label_text = L"第 " + std::to_wstring(i + 1) + L" 档";
-        SIZE label_size{};
-        GetTextExtentPoint32W(dc, label_text.c_str(), static_cast<int>(label_text.size()), &label_size);
-        // 档名独立沿数字框中线居中，状态紧接右侧，出现或消失时都不挪动档名。
-        const auto label_left = (label_area.left + label_area.right - label_size.cx) / 2;
-        const auto label_right = label_left + label_size.cx;
-        const auto cell_right = view.pixels(*this, x, labels_y, cell, 21).right;
-        positions.emplace_back(dpi_labels[index], RECT{label_left, label_area.top, label_right, label_area.bottom});
-        positions.emplace_back(dpi_states[index],
-                               RECT{label_right + scale(4), label_area.top, cell_right, label_area.bottom});
+        const int box_width = right - x - toggle_width - inner_gap;
+        position(dpi_labels[index], x, labels_y, box_width, dpi_label_height);
+        position(dpi_states[index], right - toggle_width, labels_y, toggle_width, dpi_label_height);
         position(dpi_fields[index], x, fields_y, box_width, row);
         auto box = view.pixels(*this, x + 4, fields_y, box_width - 8, row);
         // 单行 EDIT 只承载文本和光标，独立外框可让输入行垂直居中。
         box.top += std::max(0L, (box.bottom - box.top - edit_height) / 2);
         box.bottom = box.top + edit_height;
         positions.emplace_back(control(dpi_value_first + i), box);
-        move(dpi_enable_first + i, x + cell - toggle_width, fields_y, toggle_width);
+        move(dpi_enable_first + i, right - toggle_width, fields_y, toggle_width);
     }
     SelectObject(dc, old_font);
     ReleaseDC(hwnd, dc);
@@ -926,7 +988,7 @@ void Window::layout_view() {
     constexpr int secondary_width = 112, restore_width = 116, save_width = 148;
     move(reload_id, view.left, actions_y, secondary_width);
     move(discard_id, view.left + secondary_width + gap, actions_y, secondary_width);
-    move(restore_id, view.right - save_width - gap - restore_width, actions_y, restore_width);
+    move(restore_id, view.left + 2 * (secondary_width + gap), actions_y, restore_width);
     move(save_id, view.right - save_width, actions_y, save_width);
 
     constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS;
@@ -949,9 +1011,7 @@ void Window::paint_background(HDC dc) const {
     const ViewLayout view(*this);
     const int width = view.right - view.left;
     const int top = showing_settings ? settings_top : panel_top;
-    // 错误提示可见时才延伸设置面板，底部留白跟随最后一项。
-    const bool notice_visible = showing_settings && (GetWindowLongPtrW(settings_notice, GWL_STYLE) & WS_VISIBLE);
-    const int settings_bottom = (notice_visible ? settings_notice_top + settings_notice_height : startup_top + row) + inset;
+    const int settings_bottom = view.evidence_status_y + evidence_status_height + gap;
     int bottom = showing_settings ? settings_bottom : view.panel_bottom();
     if (!showing_settings && !draft) bottom = content_top + gap;
     else if (!showing_settings && page == Page::rate)
@@ -963,12 +1023,22 @@ void Window::paint_background(HDC dc) const {
         const auto shade = mix(color.bg, RGB(0, 0, 0), 28);
         rounded(dc, shadow, scale(surface_radius), shade, shade);
     }
-    relief(dc, panel, scale(surface_radius), color.panel, color.divider, color);
+    relief(dc, panel, scale(surface_radius), shows_dpi_page() ? color.dpi_panel : color.panel, color.divider, color);
     fill(dc, view.pixels(*this, view.left, header_divider, width, 1), color.divider);
     if (showing_settings) {
-        for (const auto y : {settings_top + 61, startup_top - 14})
+        for (const auto y : {settings_top + 61, startup_top - 14, view.evidence_y - 8})
             fill(dc, view.pixels(*this, view.inner_left(), y, view.inner_width(), 1), color.divider);
-    } else fill(dc, view.pixels(*this, view.left, view.footer(), width, 1), color.divider);
+    } else {
+        fill(dc, view.pixels(*this, view.left, view.footer(), width, 1), color.divider);
+        if (shows_dpi_page() && draft) {
+            for (int i = 0; i < 5; ++i) {
+                const auto card = view.dpi_card(i);
+                const auto index = static_cast<unsigned>(i);
+                rounded(dc, view.pixels(*this, card.left, card.top, card.right - card.left, card.bottom - card.top),
+                        scale(8), dpi_card_surface(index), dpi_card_border(index));
+            }
+        }
+    }
 }
 
 /** 滚动位置使用逻辑像素，调整窗口或切换缩放比例时保持相同的可见内容。 */
@@ -1038,6 +1108,7 @@ void Window::render_status() {
         const auto& detail = validation.empty() ? restriction : validation;
         if (!detail.empty()) {
             if (!text.empty()) text += L"\r\n";
+            if (!validation.empty() && !restriction.empty()) text += restriction + L"\r\n";
             text += detail;
         }
     }
@@ -1065,7 +1136,7 @@ void Window::render() {
     const bool local = !working && draft && matches_latest();
     const bool editable = local && backend.writes_enabled();
     const bool editor = !showing_settings;
-    const bool show_dpi = editor && page == Page::dpi, show_mapping = editor && page == Page::mapping,
+    const bool show_dpi = shows_dpi_page(), show_mapping = editor && page == Page::mapping,
                show_rate = editor && page == Page::rate;
     auto enable = [&](int id, bool on) { EnableWindow(control(id), on); };
     bool visibility_changed = false, relayout = false;
@@ -1108,12 +1179,17 @@ void Window::render() {
     combo(control(device_id), device_names, selected ? static_cast<int>(*selected) : -1);
     show(device_id, editor);
     for (auto child : {device_label, profile_label, page_hint, message}) visibility(child, editor);
-    for (int id : {profile_id, evidence_id, activate_id, dpi_tab, mapping_tab, rate_tab,
+    for (int id : {profile_id, activate_id, dpi_tab, mapping_tab, rate_tab,
                    reload_id, discard_id, restore_id, save_id})
         show(id, editor);
-    for (int id : {settings_back_id, close_action_id, startup_id}) show(id, showing_settings);
-    visibility(close_label, showing_settings);
-    visibility(settings_notice, showing_settings && (!startup_enabled || !settings_error.empty()));
+    for (int id : {settings_back_id, close_action_id, startup_id, evidence_id}) show(id, showing_settings);
+    for (const auto child : {close_label, evidence_label, evidence_status}) visibility(child, showing_settings);
+    for (const auto& [child, visible] : {std::pair{evidence_directory, !evidence_path.empty()},
+                                        std::pair{settings_notice, !startup_enabled || !settings_error.empty()}}) {
+        const bool show_in_settings = showing_settings && visible;
+        relayout |= show_in_settings != ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0);
+        visibility(child, show_in_settings);
+    }
     if (showing_settings) {
         const auto choice = std::find(close_actions.begin(), close_actions.end(), close_action);
         SendMessageW(control(close_action_id), CB_SETCURSEL, static_cast<WPARAM>(choice - close_actions.begin()), 0);
@@ -1121,6 +1197,18 @@ void Window::render() {
         enable(startup_id, startup_enabled.has_value());
         put(settings_notice, settings_error.empty() && !startup_enabled ?
             L"无法读取 Windows 启动项。" : settings_error);
+        put(evidence_directory, evidence_path.wstring());
+        const auto evidence_info = [&]() -> std::wstring {
+            if (!backend.writes_enabled()) return L"此构建为只读模式。";
+            if (importing_evidence) return L"正在检查设备快照与验收记录……";
+            if (!evidence_import_error.empty()) return evidence_import_error;
+            if (!evidence_note.empty()) return evidence_note;
+            if (!evidence) return L"尚未载入。保存和恢复配置需要本机验收记录。";
+            if (!base) return L"已载入。连接鼠标后可核对验收记录。";
+            return evidence_matches() ? L"已载入，适用于当前鼠标。" :
+                L"验收记录与当前设备、固件或配置格式不匹配。";
+        };
+        put(evidence_status, evidence_info());
     }
     for (auto p : profiles) {
         const bool active = live && live->mode == 1 && p == live->active_sector;
@@ -1135,7 +1223,7 @@ void Window::render() {
     enable(device_id, !working && !device_names.empty());
     enable(profile_id, !working && profile_names.size() > 1 && matches_latest());
     enable(evidence_id, !working && backend.writes_enabled());
-    put(control(evidence_id), evidence && issue.empty() ? L"更换验收文件夹" : L"选取验收文件夹");
+    put(control(evidence_id), evidence_path.empty() ? L"选取验收文件夹" : L"更换验收文件夹");
     put(control(activate_id), draft && draft->activate_profile ? L"取消配置切换" : L"设为生效配置");
     enable(activate_id, editable && (base->snapshot.mode != 1 || sector != base->snapshot.active_sector));
 
@@ -1173,10 +1261,10 @@ void Window::render() {
         const bool enabled = draft->dpi.values[i] != 0;
         const auto index = std::to_wstring(i + 1);
         put(dpi_labels[i], L"第 " + index + L" 档");
-        put(dpi_states[i], !dpi_valid[i] ? L"· 无效" : !enabled ? L"· 已禁用" :
-            applied == i ? (live_preview ? L"· 试用" : L"· 生效") : draft->active_dpi == i ? L"· 待应用" : L"");
+        put(dpi_states[i], !dpi_valid[i] ? L"无效" : !enabled ? L"已禁用" :
+            applied == i ? (live_preview ? L"试用" : L"生效") : draft->active_dpi == i ? L"待应用" : L"");
         put(control(edit_id), dpi_text[i]);
-        put(control(toggle_id), enabled ? L"禁用" : L"启用");
+        SendMessageW(control(toggle_id), BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(control(edit_id), EM_SETREADONLY, !can_dpi, 0);
         enable(edit_id, enabled);
         InvalidateRect(dpi_fields[i], nullptr, FALSE);
@@ -1283,12 +1371,20 @@ void Window::render() {
     enable(reload_id, can_finish);
     enable(discard_id, can_finish && (dirty() || live_preview || unverified_preview));
     enable(restore_id, !working && sector && (draft || damaged) && issue.empty());
-    save_ready = can_finish && draft && base && backend.writes_enabled() && issue.empty() && validation_issue().empty();
-    enable(save_id, save_ready && dirty());
+    enable(save_id, can_finish && draft && base && backend.writes_enabled() && issue.empty() &&
+                   validation_issue().empty() && dirty());
     render_status();
     if (relayout || (show_mapping && visibility_changed)) layout_view();
     else if (visibility_changed) RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
     else {
+        if (show_dpi && draft) {
+            const ViewLayout view(*this);
+            for (int i = 0; i < 5; ++i) {
+                const auto card = view.dpi_card(i);
+                const auto rect = view.pixels(*this, card.left, card.top, card.right - card.left, card.bottom - card.top);
+                InvalidateRect(hwnd, &rect, FALSE);
+            }
+        }
         for (auto child : controls)
             if (child && (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE)) InvalidateRect(child, nullptr, FALSE);
     }
@@ -1311,7 +1407,9 @@ void Window::input(int id, int notification) {
         return;
     }
     if (showing_settings) {
-        if (id == close_action_id && notification == CBN_SELENDOK) {
+        if (id == evidence_id && notification == BN_CLICKED) {
+            choose_evidence();
+        } else if (id == close_action_id && notification == CBN_SELENDOK) {
             const auto selected_action = selection(control(id));
             if (selected_action < 0 || selected_action >= static_cast<int>(close_actions.size())) return;
             const auto action = close_actions[static_cast<std::size_t>(selected_action)];
@@ -1345,7 +1443,6 @@ void Window::input(int id, int notification) {
     if (notification == BN_CLICKED) {
         switch (id) {
         case reload_id: read(); return;
-        case evidence_id: choose_evidence(); return;
         case save_id: save(); return;
         case restore_id: restore(); return;
         case discard_id: discard(); return;
@@ -1459,6 +1556,19 @@ COLORREF Window::dpi_tint(unsigned index) const {
     return color.high_contrast ? color.text : dpi_colors.at(index);
 }
 
+/** 当前在设备上生效或试用的档位卡片抬高青绿底色与边框，其余档位保持低对比分组面。 */
+COLORREF Window::dpi_card_surface(unsigned index) const {
+    if (!color.high_contrast && applied_dpi_slot() == index)
+        return mix(color.dpi_card, color.accent, 9);
+    return color.dpi_card;
+}
+
+COLORREF Window::dpi_card_border(unsigned index) const {
+    if (color.high_contrast) return color.border;
+    if (applied_dpi_slot() == index) return mix(color.dpi_card, color.accent, 52);
+    return color.divider;
+}
+
 /** 统一绘制选中、禁用和焦点状态，同时保留原生按钮与列表的交互。 */
 void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool emphasis) const {
     const auto dc = item.hDC;
@@ -1468,11 +1578,11 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     const bool button = item.CtlType == ODT_BUTTON;
     const bool save = button && id == save_id;
     const bool primary = (save || emphasis) && !disabled;
-    const bool dpi_toggle = button && id >= dpi_enable_first && id < dpi_enable_first + 5;
+    const bool secondary_action = button && (id == reload_id || id == discard_id || id == restore_id);
     const bool view_switch = button && (id == top_view_id || id == side_view_id);
     const bool tab = button && id >= dpi_tab && id <= rate_tab;
     const bool gear = button && id == settings_id;
-    const bool in_panel = button && id >= top_view_id && !gear;
+    const bool in_panel = button && (id == evidence_id || (id >= top_view_id && !gear));
     const bool rate = button && id >= rate_first && id < rate_first + static_cast<int>(rates.size());
     const bool hot = !disabled && item.hwndItem == hovered;
     const bool pressed = button && !disabled && (item.itemState & ODS_SELECTED);
@@ -1508,10 +1618,10 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         palette.disabled : palette.text;
     if (gear) {
         fill(dc, rect, surface);
-        const auto face = pressed ? palette.pressed : hot ? palette.hover :
-            selected_item ? palette.accent_bg : surface;
-        if (face != surface || focused)
-            rounded(dc, rect, scale(control_radius), face, focused ? palette.accent : palette.divider);
+        const auto face = selected_item && palette.high_contrast ? palette.accent :
+            pressed ? palette.pressed : hot ? palette.hover : selected_item ? palette.accent_bg : palette.field;
+        const auto border = selected_item || focused ? palette.accent : hot ? palette.secondary : palette.border;
+        rounded(dc, rect, scale(control_radius), face, border);
         // 按 DPI 绘制八齿轮廓和中心孔。Button 的原生名称仍可供辅助技术读取。
         const auto x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
         POINT teeth[32]{};
@@ -1523,7 +1633,7 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         }
         const auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
         const auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-        SetDCBrushColor(dc, selected_item && !palette.high_contrast ? palette.accent : palette.text);
+        SetDCBrushColor(dc, selected_item ? (palette.high_contrast ? palette.on_accent : palette.accent) : palette.text);
         Polygon(dc, teeth, static_cast<int>(std::size(teeth)));
         SetDCBrushColor(dc, face);
         const auto hole = scale(4);
@@ -1534,34 +1644,31 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         fill(dc, rect, surface);
         if (selected_item || hot || pressed) {
             const auto face = selected_item && palette.high_contrast ? palette.accent :
-                pressed ? palette.pressed : selected_item && hot ? mix(palette.accent_bg, palette.accent, 8) :
-                selected_item ? palette.accent_bg : palette.hover;
-            rounded(dc, rect, scale(control_radius), face, face);
-            if (selected_item) {
-                const auto center = (rect.left + rect.right) / 2;
-                fill(dc, {center - scale(12), rect.bottom - scale(3), center + scale(12), rect.bottom - scale(1)},
-                     palette.high_contrast ? palette.on_accent : palette.accent);
-            }
+                selected_item ? mix(palette.accent_bg, palette.accent, pressed ? 16 : hot ? 8 : 0) :
+                pressed ? palette.pressed : palette.hover;
+            rounded(dc, rect, scale(control_radius), face, !selected_item && palette.high_contrast ? palette.border : face);
         }
         foreground = selected_item ? (palette.high_contrast ? palette.on_accent : palette.accent) :
                      hot ? palette.text : palette.secondary;
     } else if (button) {
         fill(dc, rect, surface);
+        const auto secondary_border = palette.high_contrast ? palette.border : mix(palette.divider, palette.border, 65);
         const auto primary_face = palette.high_contrast ? palette.accent :
             pressed ? mix(palette.accent, palette.on_accent, 17) : hot ? mix(palette.accent, palette.text, 15) : palette.accent;
         const auto face = primary ? primary_face : (selected_item && !disabled && palette.high_contrast) ? palette.accent :
-            disabled ? save && save_ready ? palette.read_only : surface :
+            disabled ? surface :
             pressed ? palette.pressed : selected_item && hot ? mix(palette.accent_bg, palette.accent, 8) :
-            selected_item ? palette.accent_bg : hot ? palette.hover : dpi_toggle ? palette.read_only : palette.raised;
-        const auto border = primary && pressed ? palette.on_accent :
+            selected_item ? palette.accent_bg : hot ? palette.hover : secondary_action ? surface : palette.raised;
+        const auto border = disabled ? (palette.high_contrast ? palette.disabled : palette.divider) :
+            primary && pressed ? palette.on_accent :
             primary && hot ? palette.text : primary || selected_item || focused || (hot && palette.high_contrast) ? palette.accent :
-            hot ? palette.secondary : disabled || dpi_toggle || diagram_label ? palette.divider : palette.border;
-        if (disabled || diagram_label || dpi_toggle)
+            hot ? palette.secondary : secondary_action ? secondary_border : diagram_label ? palette.divider : palette.border;
+        if (disabled || diagram_label || secondary_action)
             rounded(dc, rect, scale(control_radius), face, border);
         else relief(dc, rect, scale(control_radius), face, border, palette, pressed);
         if (primary || (selected_item && !disabled && palette.high_contrast)) foreground = palette.on_accent;
         else if (selected_item && !disabled) foreground = palette.accent;
-        if (!disabled && dpi_toggle) foreground = hot || focused ? palette.text : palette.secondary;
+        if (!disabled && secondary_action) foreground = hot || focused ? palette.text : palette.secondary;
     } else if (!closed_combo) {
         fill(dc, rect, selected_item ? palette.accent : palette.field);
         if (selected_item) foreground = palette.on_accent;
@@ -1570,7 +1677,7 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, foreground);
     const auto font = rate ? heading_font : save || emphasis || (tab && selected_item) ? strong_font :
-        view_switch || dpi_toggle || (id >= modifier_first && id < modifier_first + 8) ? small_font : normal_font;
+        view_switch || (id >= modifier_first && id < modifier_first + 8) ? small_font : normal_font;
     const auto old_font = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
     auto text_rect = rect;
     InflateRect(&text_rect, -scale(button ? 3 : 10), -scale(2));
@@ -1594,7 +1701,6 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
                   (button ? DT_CENTER : DT_LEFT));
     if (focused) {
         InflateRect(&rect, -scale(3), -scale(3));
-        if (tab) rect.bottom -= scale(2);
         DrawFocusRect(dc, &rect);
     }
     SelectObject(dc, old_font);
@@ -1604,8 +1710,9 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
 void Window::paint_marker_track(HWND canvas, HDC dc) {
     RECT rect{};
     GetClientRect(canvas, &rect);
-    fill(dc, rect, color.panel);
-    relief(dc, rect, scale(8), color.plot, color.divider, color, true);
+    const auto plot = color.dpi_plot;
+    fill(dc, rect, color.dpi_panel);
+    relief(dc, rect, scale(8), plot, color.divider, color, true);
     const auto track = axis(*this, canvas);
     if (!track) return;
     auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
@@ -1619,7 +1726,7 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
     const auto& caps = base->snapshot.caps;
     // 低 DPI 段只画读数刻度。压缩段在起点、中点和终点之间等距细分，
     // 所有刻线共用同一笔宽和高度；窗口变窄时减少细分数量。
-    const auto tick_color = color.high_contrast ? color.text : mix(color.plot, color.secondary, 76);
+    const auto tick_color = color.high_contrast ? color.text : mix(color.border, color.secondary, 32);
     const auto tick_width = scale(2);
     const auto tick = [&](int x) {
         const auto left = x - tick_width / 2;
@@ -1656,7 +1763,8 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
     const auto applied = applied_dpi_slot();
     for (const auto& point : markers) {
         const auto center = (point.label.left + point.label.right) / 2;
-        const auto ink = point.slot == marker || color.high_contrast ? dpi_tint(point.slot) : mix(color.plot, dpi_tint(point.slot), 62);
+        const auto tint = dpi_tint(point.slot);
+        const auto ink = point.slot == marker || color.high_contrast ? tint : mix(plot, tint, 81);
         // 拐点始终低于所有档位框；即使多个节点重合，引线也不会穿过别的标签。
         const auto elbow = y - scale(12);
         line(dc, point.x, y, center, elbow, ink);
@@ -1667,8 +1775,8 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
         const auto tint = dpi_tint(point.slot);
         const auto text = std::to_wstring(point.slot + 1) + L" · " + std::to_wstring(draft->dpi.values[point.slot]);
         const bool active = marker == point.slot;
-        const auto face = color.high_contrast ? color.plot : mix(color.plot, tint, active ? 14 : 5);
-        const auto edge = color.high_contrast ? color.text : mix(color.plot, tint, 25);
+        const auto face = color.high_contrast ? plot : mix(plot, tint, active ? 19 : 11);
+        const auto edge = color.high_contrast ? color.text : mix(plot, tint, 50);
         rounded(dc, label, scale(5), face, active ? tint : edge);
         SelectObject(dc, active ? strong_font : normal_font);
         SetTextColor(dc, tint);
@@ -1681,11 +1789,13 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
             if (selected_marker) {
                 const auto ring = scale(9);
                 SetDCPenColor(dc, tint);
-                SetDCBrushColor(dc, color.plot);
+                SetDCBrushColor(dc, plot);
                 Ellipse(dc, point.x - ring, y - ring, point.x + ring + 1, y + ring + 1);
             }
             SetDCPenColor(dc, tint);
-            SetDCBrushColor(dc, applied == point.slot ? tint : color.plot);
+            // 未生效的节点保留深色中心，实心仍只表示设备读回的档位。
+            SetDCBrushColor(dc, applied == point.slot ? tint :
+                            color.high_contrast ? plot : mix(plot, tint, 20));
             const auto radius = scale(5);
             Ellipse(dc, point.x - radius, y - radius, point.x + radius + 1, y + radius + 1);
         }
