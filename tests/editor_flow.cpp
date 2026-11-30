@@ -1,6 +1,7 @@
 #include "../src/gui.hpp"
 #include <cmath>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <iostream>
 
 using namespace lgh;
@@ -343,6 +344,7 @@ void check_mouse_profile_sync(UINT click) {
     app.draft->rate_hz = 500;
     app.minimize();
     backend.press_profile_button(1);
+    backend.charge = BatteryStatus{76, false};
     const auto reads = backend.profile_reads;
     app.dispatch(WM_TIMER, profile_timer, 0);
     check(!app.worker.joinable(), "The hidden editor should defer reading until a tray interaction");
@@ -350,20 +352,26 @@ void check_mouse_profile_sync(UINT click) {
     check(app.pending_tray_menu && app.worker.joinable(),
           "A tray click should start opening the menu immediately, without a click timer");
     finish();
-    check(backend.profile_reads == reads + 1 && backend.full_reads == 0 && !app.pending_tray_menu && app.fresh && app.selected &&
+    check(backend.profile_reads == reads + 1 && backend.battery_reads == 1 &&
+          backend.full_reads == 0 && !app.pending_tray_menu && app.fresh && app.selected &&
           app.devices.at(*app.selected).snapshot.active_sector == 1 && app.sector == 2 &&
           app.draft->rate_hz == 500 && app.dirty() && !app.matches_latest(),
           "The tray menu should refresh runtime data without a full scan and keep the old draft guarded");
 
     const auto menu = app.create_tray_menu();
     check(menu != nullptr, "Cannot build the tray menu");
-    wchar_t label[64]{};
-    GetMenuStringW(menu, 2, label, static_cast<int>(std::size(label)), MF_BYPOSITION);
-    const auto profiles = GetSubMenu(menu, 6);
-    const bool checked = (GetMenuState(menu, 4, MF_BYPOSITION) & MF_CHECKED) != 0 &&
+    wchar_t battery[64]{}, label[64]{};
+    GetMenuStringW(menu, 1, battery, static_cast<int>(std::size(battery)), MF_BYPOSITION);
+    GetMenuStringW(menu, 3, label, static_cast<int>(std::size(label)), MF_BYPOSITION);
+    const auto battery_style = GetMenuState(menu, 1, MF_BYPOSITION);
+    const auto profiles = GetSubMenu(menu, 7);
+    const bool checked = (GetMenuState(menu, 5, MF_BYPOSITION) & MF_CHECKED) != 0 &&
         profiles && (GetMenuState(profiles, 0, MF_BYPOSITION) & MF_CHECKED) != 0 &&
         (GetMenuState(profiles, 1, MF_BYPOSITION) & MF_CHECKED) == 0;
     DestroyMenu(menu);
+    check((battery_style & (MF_GRAYED | MF_DISABLED | MF_CHECKED)) == 0 &&
+          std::wstring_view(battery) == L"当前电量：76%",
+          "The refreshed battery reading should use an active non-checked style directly below Open");
     check(checked && std::wstring_view(label).ends_with(L"1500"),
           "The tray menu should show the new active profile, its DPI values and the checked slot");
     app.discard();
@@ -399,6 +407,7 @@ LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPAR
     switch (message) {
     case WM_COMMAND:
     case WM_CLOSE:
+    case WM_MEASUREITEM:
     case WM_DRAWITEM:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
@@ -676,6 +685,98 @@ void check_native_controls() {
     check(!IsWindow(app.hwnd), "Exit mode should destroy a clean editor window");
 
 }
+
+/** 验证托盘菜单及子菜单在真实测量与绘制路径下保持左右边距对称，且不会回退为旧式右侧/底部阴影。 */
+void check_tray_menu_symmetry() {
+    Backend backend;
+    backend.charge = BatteryStatus{46, false};
+    const auto instance = GetModuleHandleW(nullptr);
+    Window app(instance, backend);
+    app.hwnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, instance, nullptr);
+    check(app.hwnd != nullptr, "Cannot create tray menu fixture window");
+    struct FixtureWindow { HWND handle; ~FixtureWindow() { DestroyWindow(handle); } } fixture{app.hwnd};
+
+    struct ProbeState {
+        Window& app;
+        int main_rc_width = 0;
+        int sub_rc_width = 0;
+        int main_expected = 0;
+        int sub_expected = 0;
+        bool opened_sub = false;
+        bool saw_legacy_shadow = false;
+    } probe{app};
+
+    SetWindowSubclass(app.hwnd, [](HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ctx) -> LRESULT {
+        auto& state = *reinterpret_cast<ProbeState*>(ctx);
+        if (message == WM_MEASUREITEM) return state.app.dispatch(message, w, l);
+        if (message == WM_DRAWITEM) {
+            const auto& dis = *reinterpret_cast<const DRAWITEMSTRUCT*>(l);
+            if (dis.CtlType == ODT_MENU && dis.itemData) {
+                const auto* item = reinterpret_cast<const TrayMenuItem*>(dis.itemData);
+                const int width = static_cast<int>(dis.rcItem.right - dis.rcItem.left);
+                const int expected = 2 * item->padding + item->max_text_width;
+                if (item->text.starts_with(L"配置 ")) {
+                    state.sub_rc_width = width;
+                    state.sub_expected = expected;
+                } else {
+                    state.main_rc_width = width;
+                    state.main_expected = expected;
+                }
+            }
+            return state.app.dispatch(message, w, l);
+        }
+        if (message == WM_TIMER && w == 99) {
+            EnumWindows([](HWND win, LPARAM param) -> BOOL {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(win, &pid);
+                if (pid != GetCurrentProcessId()) return TRUE;
+                wchar_t cls[32]{};
+                if (GetClassNameW(win, cls, static_cast<int>(std::size(cls))) &&
+                    std::wcscmp(cls, L"SysShadow") == 0 && IsWindowVisible(win)) {
+                    *reinterpret_cast<bool*>(param) = true;
+                    return FALSE;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&state.saw_legacy_shadow));
+            if (!state.opened_sub) {
+                state.opened_sub = true;
+                EnumThreadWindows(GetCurrentThreadId(), [](HWND menu, LPARAM) -> BOOL {
+                    wchar_t name[16]{};
+                    if (!IsWindowVisible(menu) || !GetClassNameW(menu, name, 16) ||
+                        std::wcscmp(name, L"#32768") != 0) return TRUE;
+                    for (int i = 0; i < 8; ++i) {
+                        PostMessageW(menu, WM_KEYDOWN, VK_DOWN, 0);
+                        PostMessageW(menu, WM_KEYUP, VK_DOWN, 0);
+                    }
+                    PostMessageW(menu, WM_KEYDOWN, VK_RIGHT, 0);
+                    PostMessageW(menu, WM_KEYUP, VK_RIGHT, 0);
+                    return FALSE;
+                }, 0);
+                return 0;
+            }
+            KillTimer(hwnd, 99);
+            PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            return 0;
+        }
+        return DefSubclassProc(hwnd, message, w, l);
+    }, 2, reinterpret_cast<DWORD_PTR>(&probe));
+
+    app.theme();
+    read(app, sample());
+    SetTimer(app.hwnd, 99, 60, nullptr);
+    app.tray_menu(POINT{100, 100}, false);
+
+    check(probe.main_rc_width > 0 && std::abs(probe.main_rc_width - probe.main_expected) <= 2,
+          "Main tray menu width drifted from symmetric target");
+    check(probe.sub_rc_width > 0 && std::abs(probe.sub_rc_width - probe.sub_expected) <= 2,
+          "Tray profile submenu width drifted from symmetric target");
+    // 在支持 DWMWCP_ROUNDSMALL 的 Windows 11 上，不得退回到仅偏右下角的旧式 SysShadow。
+    DWORD corner = DWMWCP_ROUNDSMALL;
+    const bool round_small_supported = SUCCEEDED(DwmSetWindowAttribute(
+        app.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner)));
+    check(!round_small_supported || !probe.saw_legacy_shadow,
+          "Owner-drawn tray menu fell back to the directional legacy SysShadow");
+}
 }
 
 int main() {
@@ -692,6 +793,7 @@ int main() {
         check_mouse_profile_sync(WM_LBUTTONUP);
         check_profile_sync_during_preview();
         check_native_controls();
+        check_tray_menu_symmetry();
         Backend backend;
         Window app(nullptr, backend);
         const auto original = sample();

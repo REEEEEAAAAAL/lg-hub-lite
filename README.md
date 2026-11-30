@@ -27,7 +27,7 @@ LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置罗技 G502 系列
 </p>
 <p align="center">
   <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/button-mapping.png" alt="普通层按键映射页，显示 G502 X LIGHTSPEED 的按键图和绑定控件" width="640">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="系统托盘菜单，显示当前 DPI 档位和切换配置入口" width="145">
+  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="系统托盘菜单，显示当前电量、当前 DPI 档位和切换配置入口" width="155">
 </p>
 
 截图由当前 Win32 界面显示示例设备数据生成。
@@ -58,7 +58,7 @@ G502 HERO 包括使用相同设备 ID 的 SE、K/DA 等版本。G502 X LIGHTSPEE
 - **回报率**：列出设备支持的回报率与对应报告间隔，可对照配置中的已存值、草稿值以及窗口顶部显示的实时运行值。
 - **普通层按键映射**：支持鼠标动作、单键、带 8 路左右修饰键（左/右 Ctrl/Shift/Alt/Win）的键盘快捷键、7 种媒体键、DPI/配置切换等原生动作，以及禁用按键。原左键（协议槽位 `0`）受保护，且配置中始终保留至少一个普通左键。G502 X LIGHTSPEED 的 11 键布局提供俯视/左侧实物图交互标注，其余型号通过协议槽位列表编辑；未修改的备用层和未知绑定保持原样。
 - **板载配置管理**：顶部显示当前生效配置，「编辑配置」用于选择草稿所属配置，支持新增副本到空闲槽位或删除配置（至少保留一份启用）。
-- **系统托盘与常规设置**：右键托盘图标可快速切换已保存的配置或 DPI 档位，同时保留主窗口中尚未保存的草稿；鼠标悬停托盘图标可查看「当前电量」。点击右上角「应用设置」可配置关闭主窗口行为（每次询问、隐藏到系统托盘、退出程序、最小化到任务栏并保留托盘图标）与登录 Windows 时自动启动。
+- **系统托盘与常规设置**：右键托盘图标可查看「当前电量」、切换已保存的配置或 DPI 档位，并保留主窗口中尚未保存的草稿。悬停提示也显示电量。点击右上角「应用设置」可配置关闭主窗口行为（每次询问、隐藏到系统托盘、退出程序、最小化到任务栏并保留托盘图标）与登录 Windows 时自动启动。
 
 ### 适用范围与限制
 

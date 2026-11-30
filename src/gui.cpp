@@ -12,6 +12,7 @@
 #include <shobjidl.h>
 #include <shlwapi.h>
 #include <utility>
+#include <vssym32.h>
 #include <windowsx.h>
 
 namespace lgh::gui {
@@ -35,6 +36,85 @@ UINT system_dpi() {
     ReleaseDC(nullptr, dc);
     return value > 0 ? static_cast<UINT>(value) : 96;
 }
+
+UINT menu_target_dpi(HWND hwnd, std::optional<POINT> anchor) {
+    if (anchor) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        static const auto get_monitor_dpi = []() -> GetDpiForMonitorFn {
+            const auto shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            return shcore ? std::bit_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+        }();
+        if (get_monitor_dpi) {
+            UINT dpi_x = 0, dpi_y = 0;
+            const auto monitor = MonitorFromPoint(*anchor, MONITOR_DEFAULTTONEAREST);
+            if (monitor && SUCCEEDED(get_monitor_dpi(monitor, 0, &dpi_x, &dpi_y)) && dpi_x) return dpi_x;
+        }
+    }
+    static const auto get_window_dpi = dpi_api<UINT(WINAPI*)(HWND)>("GetDpiForWindow");
+    if (hwnd && get_window_dpi) {
+        if (const auto value = get_window_dpi(hwnd)) return value;
+    }
+    const auto value = system_dpi();
+    return value ? value : 96;
+}
+
+int system_metric_for_dpi(int metric, UINT dpi) {
+    static const auto metrics = dpi_api<int(WINAPI*)(int, UINT)>("GetSystemMetricsForDpi");
+    return metrics ? metrics(metric, dpi) : GetSystemMetrics(metric);
+}
+
+NONCLIENTMETRICSW menu_metrics_for_dpi(UINT dpi) {
+    static const auto spi_dpi = dpi_api<BOOL(WINAPI*)(UINT, UINT, PVOID, UINT, UINT)>("SystemParametersInfoForDpi");
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    if (!spi_dpi || !spi_dpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi))
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    return ncm;
+}
+
+HTHEME open_menu_theme(HWND hwnd, UINT dpi) {
+    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON))
+        return nullptr;
+    using OpenThemeDataForDpiFn = HTHEME(WINAPI*)(HWND, LPCWSTR, UINT);
+    static const auto open_dpi = std::bit_cast<OpenThemeDataForDpiFn>(
+        GetProcAddress(GetModuleHandleW(L"uxtheme.dll"), "OpenThemeDataForDpi"));
+    if (open_dpi) {
+        if (const auto theme = open_dpi(hwnd, L"Menu", dpi)) return theme;
+    }
+    return OpenThemeData(hwnd, L"Menu");
+}
+
+/**
+ * Windows 11 仅对非自绘弹出菜单自动启用 DWMWCP_ROUNDSMALL；自绘菜单会回退到旧式
+ * 仅在右侧和底部偏移的 SysShadow 窗口。创建菜单窗口时同步圆角属性可恢复原生环境阴影。
+ */
+struct TrayMenuCornerHook {
+    HHOOK hook = nullptr;
+    static inline thread_local HHOOK current = nullptr;
+
+    static LRESULT CALLBACK proc(int code, WPARAM w, LPARAM l) {
+        if (code == HC_ACTION) {
+            const auto* msg = reinterpret_cast<const CWPSTRUCT*>(l);
+            if (msg->message == WM_CREATE) {
+                wchar_t name[32]{};
+                if (GetClassNameW(msg->hwnd, name, static_cast<int>(std::size(name))) &&
+                    std::wcscmp(name, L"#32768") == 0) {
+                    const DWORD corner = DWMWCP_ROUNDSMALL;
+                    DwmSetWindowAttribute(msg->hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+                }
+            }
+        }
+        return CallNextHookEx(current, code, w, l);
+    }
+
+    TrayMenuCornerHook() { hook = current = SetWindowsHookExW(WH_CALLWNDPROC, proc, nullptr, GetCurrentThreadId()); }
+    ~TrayMenuCornerHook() {
+        if (hook) UnhookWindowsHookEx(hook);
+        current = nullptr;
+    }
+};
 
 /** 把目标客户区转换为窗口外框尺寸，早期 Windows 10 回退到系统 DPI 的 Win32 API。 */
 void adjust_window_rect(RECT& rect, UINT dpi) {
@@ -294,6 +374,7 @@ INT_PTR CALLBACK confirm_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
 
 Window::~Window() {
     if (worker.joinable()) worker.join();
+    clear_tray_menu();
     for (auto font : {normal_font, small_font, title_font, heading_font, strong_font}) if (font) DeleteObject(font);
     for (auto brush : {bg_brush, panel_brush, field_brush, read_only_brush}) if (brush) DeleteObject(brush);
     for (auto photo : photos) if (photo) DeleteObject(photo);
@@ -934,7 +1015,7 @@ void Window::connection_changed() {
     render();
 }
 
-/** 和窗口使用同一设备的有效读数。未连接、未读取和设备未报告电量都不会显示旧百分比。 */
+/** 托盘菜单和悬停提示共用当前设备的有效电量；读数失效时移除旧百分比。 */
 std::wstring Window::tray_tip() const {
     const auto charge = fresh && selected ? devices.at(*selected).battery : std::nullopt;
     return L"当前电量：" + (charge ? std::to_wstring(charge->percent) +
@@ -1015,12 +1096,26 @@ void Window::open() {
 }
 
 namespace {
-constexpr UINT open_item = 1, exit_item = 2, dpi_first = 10, profile_first = 20;
+constexpr UINT open_item = 1, exit_item = 2, battery_item = 3, dpi_first = 10, profile_first = 20;
 constexpr UINT profile_check_interval = 2000;
 }
 
-/** 菜单显示设备最新读回的配置，编辑基准可能仍属于有未保存修改的旧配置。 */
-HMENU Window::create_tray_menu() const {
+void Window::clear_tray_menu() const {
+    tray_items.clear();
+    if (tray_font) { DeleteObject(tray_font); tray_font = nullptr; }
+    if (tray_bold_font) { DeleteObject(tray_bold_font); tray_bold_font = nullptr; }
+    if (tray_theme) { CloseThemeData(tray_theme); tray_theme = nullptr; }
+    tray_item_height = 0;
+    tray_dpi = 0;
+}
+
+/**
+ * 原生主题文本菜单在 Windows 11 上会为右侧预留远宽于左侧的空白。
+ * 改用自绘菜单项并保留系统主题部件绘制，使最长项两侧的留白、勾选和子菜单箭头对称。
+ * 菜单显示设备最新读回的配置，编辑基准可能仍属于有未保存修改的旧配置。
+ */
+HMENU Window::create_tray_menu(std::optional<POINT> anchor) const {
+    clear_tray_menu();
     const auto can_switch = !busy && base && !damaged && access_issue().empty();
     const auto* live = fresh && selected ? &devices.at(*selected).snapshot : nullptr;
     const std::uint16_t active = live && live->mode == 1 ? live->active_sector : 0;
@@ -1036,50 +1131,262 @@ HMENU Window::create_tray_menu() const {
             // 无法解析的板载数据没有可供菜单切换的档位。
         }
     }
+
+    tray_dpi = menu_target_dpi(hwnd, anchor);
+    tray_theme = open_menu_theme(hwnd, tray_dpi);
+    auto menu_font = menu_metrics_for_dpi(tray_dpi).lfMenuFont;
+    tray_font = CreateFontIndirectW(&menu_font);
+    menu_font.lfWeight = FW_BOLD;
+    tray_bold_font = CreateFontIndirectW(&menu_font);
+
+    const auto scale_menu = [this](int logical) { return MulDiv(logical, static_cast<int>(tray_dpi), 96); };
+    int width_bias = scale_menu(14);
+    int padding = scale_menu(30);
+    tray_item_height = scale_menu(24);
+
+    if (const auto dc = GetDC(hwnd)) {
+        const auto old = tray_font ? SelectObject(dc, tray_font) : nullptr;
+        TEXTMETRICW text_metrics{};
+        GetTextMetricsW(dc, &text_metrics);
+        // user32 会按菜单字体的 2 个平均字符宽度自动扩充 MFT_OWNERDRAW 的 itemWidth。
+        SIZE alphabet{};
+        GetTextExtentPoint32W(dc, L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 52, &alphabet);
+        width_bias = 2 * ((static_cast<int>(alphabet.cx) / 26 + 1) / 2);
+
+        SIZE check_size{system_metric_for_dpi(SM_CXMENUCHECK, tray_dpi), system_metric_for_dpi(SM_CYMENUCHECK, tray_dpi)};
+        SIZE sub_size = check_size;
+        if (tray_theme) {
+            GetThemePartSize(tray_theme, dc, MENU_POPUPCHECK, MC_CHECKMARKNORMAL, nullptr, TS_TRUE, &check_size);
+            GetThemePartSize(tray_theme, dc, MENU_POPUPSUBMENU, MSM_NORMAL, nullptr, TS_TRUE, &sub_size);
+        }
+        padding = std::max({scale_menu(30), static_cast<int>(check_size.cx) + scale_menu(12),
+                            static_cast<int>(sub_size.cx) + scale_menu(16)});
+        tray_item_height = std::max({static_cast<int>(text_metrics.tmHeight) + scale_menu(7),
+                                     static_cast<int>(check_size.cy) + scale_menu(6), scale_menu(22)});
+        if (tray_font) SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+    }
+
+    struct MenuSpec {
+        UINT id;
+        std::wstring text;
+        UINT state;
+        HMENU submenu = nullptr;
+    };
+    const auto build_menu = [&](HMENU target, const std::vector<MenuSpec>& entries) {
+        int max_text_width = 0;
+        if (const auto dc = GetDC(hwnd)) {
+            for (const auto& entry : entries) {
+                const auto font = (entry.state & MFS_DEFAULT) && tray_bold_font ? tray_bold_font : tray_font;
+                const auto old = font ? SelectObject(dc, font) : nullptr;
+                SIZE extent{};
+                GetTextExtentPoint32W(dc, entry.text.c_str(), static_cast<int>(entry.text.size()), &extent);
+                max_text_width = std::max(max_text_width, static_cast<int>(extent.cx));
+                if (font) SelectObject(dc, old);
+            }
+            ReleaseDC(hwnd, dc);
+        }
+        for (const auto& entry : entries) {
+            tray_items.push_back({entry.text, max_text_width, padding, width_bias, entry.submenu != nullptr});
+            MENUITEMINFOW info{};
+            info.cbSize = sizeof(info);
+            info.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_DATA | MIIM_STRING | (entry.submenu ? MIIM_SUBMENU : 0);
+            info.fType = MFT_OWNERDRAW;
+            info.fState = entry.state;
+            info.wID = entry.id;
+            info.hSubMenu = entry.submenu;
+            info.dwItemData = reinterpret_cast<ULONG_PTR>(&tray_items.back());
+            info.dwTypeData = tray_items.back().text.data();
+            if (!InsertMenuItemW(target, GetMenuItemCount(target), TRUE, &info)) return false;
+        }
+        return true;
+    };
+
     HMENU menu = CreatePopupMenu();
-    if (!menu) return nullptr;
-    AppendMenuW(menu, MF_STRING, open_item, L"打开主界面");
+    if (!menu) {
+        clear_tray_menu();
+        return nullptr;
+    }
+
+    std::vector<MenuSpec> entries;
+    entries.push_back({open_item, L"打开主界面", static_cast<UINT>(MFS_ENABLED | MFS_DEFAULT)});
+    // 原生主题会将禁用菜单项绘成灰色。此行使用普通正文色，选择时只关闭菜单。
+    entries.push_back({battery_item, tray_tip(), static_cast<UINT>(MFS_ENABLED)});
     for (std::uint8_t i = 0; i < dpi_text.size(); ++i) {
         const auto value = settings ? settings->dpi.values[i] : 0;
         const auto label = L"第" + std::to_wstring(i + 1) + L"档 • " + (value ? std::to_wstring(value) : L"—");
-        const UINT flags = (can_switch && value ? MF_ENABLED : MF_GRAYED) |
-            (settings && live->dpi_index == i ? MF_CHECKED : MF_UNCHECKED);
-        AppendMenuW(menu, MF_STRING | flags, dpi_first + i, label.c_str());
+        const auto state = static_cast<UINT>((can_switch && value ? MFS_ENABLED : MFS_DISABLED) |
+                                             (settings && live->dpi_index == i ? MFS_CHECKED : MFS_UNCHECKED));
+        entries.push_back({static_cast<UINT>(dpi_first + i), label, state});
     }
-    if (const auto submenu = CreatePopupMenu()) {
+
+    HMENU submenu = CreatePopupMenu();
+    if (submenu) {
+        std::vector<MenuSpec> sub_entries;
         for (const auto profile : available) {
-            const auto label = L"配置 " + std::to_wstring(profile);
-            AppendMenuW(submenu, MF_STRING | (can_switch ? MF_ENABLED : MF_GRAYED) |
-                        (active == profile ? MF_CHECKED : MF_UNCHECKED), profile_first + profile, label.c_str());
+            const auto state = static_cast<UINT>((can_switch ? MFS_ENABLED : MFS_DISABLED) |
+                                                 (active == profile ? MFS_CHECKED : MFS_UNCHECKED));
+            sub_entries.push_back({static_cast<UINT>(profile_first + profile),
+                                   L"配置 " + std::to_wstring(profile), state});
         }
-        if (available.empty()) AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, L"暂无可用配置");
-        if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu), L"切换配置")) DestroyMenu(submenu);
+        if (available.empty()) sub_entries.push_back({0, L"暂无可用配置", static_cast<UINT>(MFS_DISABLED)});
+        if (build_menu(submenu, sub_entries)) entries.push_back({0, L"切换配置", static_cast<UINT>(MFS_ENABLED), submenu});
+        else {
+            DestroyMenu(submenu);
+            submenu = nullptr;
+        }
     }
-    AppendMenuW(menu, MF_STRING, exit_item, L"退出软件");
+    entries.push_back({exit_item, L"退出软件", static_cast<UINT>(MFS_ENABLED)});
+
+    if (!build_menu(menu, entries)) {
+        // 插入子菜单后由父菜单负责销毁；构建中途失败时，未插入的子菜单仍需单独释放。
+        if (submenu && GetSubMenu(menu, static_cast<int>(entries.size()) - 2) != submenu)
+            DestroyMenu(submenu);
+        DestroyMenu(menu);
+        clear_tray_menu();
+        return nullptr;
+    }
     SetMenuDefaultItem(menu, open_item, FALSE);
     return menu;
 }
 
-/** 打开菜单时按需核对设备。后台没有持续读取，菜单等待本次核对完成再显示。 */
+void Window::measure_tray_item(MEASUREITEMSTRUCT& item) const {
+    if (item.CtlType != ODT_MENU) return;
+    const auto* entry = reinterpret_cast<const TrayMenuItem*>(item.itemData);
+    if (!entry) return;
+    const int target_width = 2 * entry->padding + entry->max_text_width;
+    item.itemWidth = static_cast<UINT>(std::max(1, target_width - entry->width_bias));
+    item.itemHeight = static_cast<UINT>(std::max(1, tray_item_height));
+}
+
+void Window::draw_tray_item(const DRAWITEMSTRUCT& item) const {
+    if (item.CtlType != ODT_MENU) return;
+    const auto* entry = reinterpret_cast<const TrayMenuItem*>(item.itemData);
+    if (!entry) return;
+    const HDC dc = item.hDC;
+    const RECT rc = item.rcItem;
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const bool disabled = (item.itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
+    const bool checked = (item.itemState & ODS_CHECKED) != 0;
+    const bool is_default = (item.itemState & ODS_DEFAULT) != 0;
+    const bool no_focus = (item.itemState & ODS_NOFOCUSRECT) != 0;
+
+    // 即使系统对菜单宽度做了微调，也把剩余空白均分到文本区域两侧，保持左右对称。
+    const int client_width = static_cast<int>(rc.right - rc.left);
+    const int left_pad = std::max(0, (client_width - entry->max_text_width) / 2);
+    const int right_pad = std::max(0, client_width - entry->max_text_width - left_pad);
+    const RECT text_rc{rc.left + left_pad, rc.top, rc.right - right_pad, rc.bottom};
+    const auto scale_menu = [this](int logical) {
+        return MulDiv(logical, static_cast<int>(tray_dpi ? tray_dpi : 96), 96);
+    };
+    const auto font = is_default && tray_bold_font ? tray_bold_font : tray_font;
+
+    if (tray_theme) {
+        const int item_state = disabled ? (selected ? MPI_DISABLEDHOT : MPI_DISABLED) : (selected ? MPI_HOT : MPI_NORMAL);
+        DrawThemeBackground(tray_theme, dc, MENU_POPUPBACKGROUND, 0, &rc, nullptr);
+        if (selected) {
+            constexpr int win11_hot_part = 27;   // MENU_POPUPITEM_FOCUSABLE
+            constexpr int win11_focus_part = 26; // MENU_POPUPITEMKBFOCUS
+            const bool modern = IsThemePartDefined(tray_theme, win11_hot_part, item_state) != FALSE;
+            RECT item_rc = rc;
+            if (modern) InflateRect(&item_rc, -scale_menu(3), -1);
+            DrawThemeBackground(tray_theme, dc, modern ? win11_hot_part : MENU_POPUPITEM, item_state, &item_rc, nullptr);
+            if (!no_focus && IsThemePartDefined(tray_theme, win11_focus_part, 1))
+                DrawThemeBackground(tray_theme, dc, win11_focus_part, 1, &item_rc, nullptr);
+        }
+        if (checked) {
+            SIZE check_size{};
+            GetThemePartSize(tray_theme, dc, MENU_POPUPCHECK, MC_CHECKMARKNORMAL, nullptr, TS_TRUE, &check_size);
+            const int left = rc.left + (left_pad - static_cast<int>(check_size.cx)) / 2 - scale_menu(1);
+            const int top = (rc.top + rc.bottom - static_cast<int>(check_size.cy)) / 2;
+            const RECT check_rc{left, top, left + static_cast<int>(check_size.cx), top + static_cast<int>(check_size.cy)};
+            DrawThemeBackground(tray_theme, dc, MENU_POPUPCHECKBACKGROUND,
+                                disabled ? MCB_DISABLED : MCB_NORMAL, &check_rc, nullptr);
+            DrawThemeBackground(tray_theme, dc, MENU_POPUPCHECK,
+                                disabled ? MC_CHECKMARKDISABLED : MC_CHECKMARKNORMAL, &check_rc, nullptr);
+        }
+        const auto old_font = font ? SelectObject(dc, font) : nullptr;
+        RECT draw_text_rc = text_rc;
+        DrawThemeText(tray_theme, dc, MENU_POPUPITEM, item_state, entry->text.c_str(), -1,
+                      DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX, 0, &draw_text_rc);
+        if (font) SelectObject(dc, old_font);
+        if (entry->has_submenu) {
+            SIZE sub_size{};
+            GetThemePartSize(tray_theme, dc, MENU_POPUPSUBMENU, MSM_NORMAL, nullptr, TS_TRUE, &sub_size);
+            MARGINS sub_margins{};
+            const int bias = SUCCEEDED(GetThemeMargins(tray_theme, dc, MENU_POPUPSUBMENU, MSM_NORMAL,
+                                                       TMT_CONTENTMARGINS, nullptr, &sub_margins))
+                ? (sub_margins.cxRightWidth - sub_margins.cxLeftWidth) / 2 : 0;
+            const int left = rc.right - (right_pad + static_cast<int>(sub_size.cx)) / 2 + bias;
+            const int top = (rc.top + rc.bottom - static_cast<int>(sub_size.cy)) / 2;
+            const RECT arrow_rc{left, top, left + static_cast<int>(sub_size.cx), top + static_cast<int>(sub_size.cy)};
+            DrawThemeBackground(tray_theme, dc, MENU_POPUPSUBMENU,
+                                disabled ? MSM_DISABLED : MSM_NORMAL, &arrow_rc, nullptr);
+            // 阻止 user32 在 WM_DRAWITEM 返回后补绘旧式三角箭头，保留上面绘制的主题箭头。
+            ExcludeClipRect(dc, rc.right - right_pad, rc.top, rc.right, rc.bottom);
+        }
+        return;
+    }
+
+    const COLORREF fg = GetSysColor(disabled ? COLOR_GRAYTEXT : selected ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT);
+    FillRect(dc, &rc, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_MENU));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, fg);
+    const auto old_font = font ? SelectObject(dc, font) : nullptr;
+    RECT draw_text_rc = text_rc;
+    DrawTextW(dc, entry->text.c_str(), -1, &draw_text_rc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    if (font) SelectObject(dc, old_font);
+    const auto pen = CreatePen(PS_SOLID, std::max(1, scale_menu(1)), fg);
+    const auto old_pen = pen ? SelectObject(dc, pen) : nullptr;
+    if (checked) {
+        const int cx = rc.left + left_pad / 2;
+        const int cy = (rc.top + rc.bottom) / 2;
+        const POINT pts[3]{
+            {cx - scale_menu(4), cy},
+            {cx - scale_menu(1), cy + scale_menu(3)},
+            {cx + scale_menu(4), cy - scale_menu(3)}
+        };
+        Polyline(dc, pts, 3);
+    }
+    if (entry->has_submenu) {
+        const int cx = rc.right - right_pad / 2;
+        const int cy = (rc.top + rc.bottom) / 2;
+        const POINT pts[3]{
+            {cx - scale_menu(2), cy - scale_menu(4)},
+            {cx + scale_menu(2), cy},
+            {cx - scale_menu(2), cy + scale_menu(4)}
+        };
+        Polyline(dc, pts, 3);
+        ExcludeClipRect(dc, rc.right - right_pad, rc.top, rc.right, rc.bottom);
+    }
+    if (pen) {
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+    }
+}
+
+/** 打开菜单时在同一次设备会话核对配置和电量，再显示菜单。后台空闲时无需轮询。 */
 void Window::tray_menu(POINT point, bool refresh) {
     if (modal || pending_tray_menu) return;
     if (refresh && (!busy || checking_profile)) {
         pending_tray_menu = point;
         if (!fresh || !selected) read();
-        else check_profile();
+        else check_profile(true);
         if (busy) return;
         pending_tray_menu.reset();
     }
-    const auto menu = create_tray_menu();
+    if (point.x == -1 && point.y == -1) GetCursorPos(&point);
+    const auto menu = create_tray_menu(point);
     if (!menu) return;
     const std::uint16_t active = fresh && selected ? devices.at(*selected).snapshot.active_sector : 0;
     SetForegroundWindow(hwnd);
-    if (point.x == -1 && point.y == -1) GetCursorPos(&point);
     modal = true;
+    const TrayMenuCornerHook corner_hook;
     const auto command = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                                             point.x, point.y, hwnd, nullptr));
     modal = false;
     DestroyMenu(menu);
+    clear_tray_menu();
     PostMessageW(hwnd, WM_NULL, 0, 0);
     if (command == open_item) open();
     else if (command == exit_item) request_close();
@@ -1279,8 +1586,14 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         SetBkColor(dc, read_only ? color.read_only : field ? color.field : panel ? color.panel : color.bg);
         return reinterpret_cast<LRESULT>(read_only ? read_only_brush : field ? field_brush : panel ? panel_brush : bg_brush);
     }
+    case WM_MEASUREITEM: {
+        auto& item = *reinterpret_cast<MEASUREITEMSTRUCT*>(l);
+        if (item.CtlType == ODT_MENU) { measure_tray_item(item); return TRUE; }
+        break;
+    }
     case WM_DRAWITEM: {
         const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(l);
+        if (item.CtlType == ODT_MENU) { draw_tray_item(item); return TRUE; }
         // 收起的组合框由自身画完整外框，原生列表项继续在此绘制。
         if (item.CtlType == ODT_COMBOBOX && (item.itemState & ODS_COMBOBOXEDIT))
             InvalidateRect(item.hwndItem, nullptr, FALSE);

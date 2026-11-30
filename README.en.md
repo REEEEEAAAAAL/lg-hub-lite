@@ -30,7 +30,7 @@ The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). You can
 </p>
 <p align="center">
   <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/button-mapping.png" alt="Primary-layer button mapping with a G502 X LIGHTSPEED diagram and binding controls" width="640">
-  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="System tray menu showing the active DPI stage and the profile switcher" width="145">
+  <img src="https://raw.githubusercontent.com/REEEEEAAAAAL/lg-hub-lite/main/docs/images/tray.png" alt="System tray menu showing the battery level, the active DPI stage, and the profile switcher" width="155">
 </p>
 
 The screenshots show the current Win32 interface with sample device data.
@@ -61,7 +61,7 @@ G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSP
 - **Polling rate**: Lists supported frequencies and report intervals, letting you compare the saved profile rate, the draft rate, and the live rate shown in the header.
 - **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. The original left button (protocol slot `0`) is protected and at least one normal left click must remain. G502 X LIGHTSPEED displays interactive top/side diagrams for its 11-button layout, while other models edit by protocol slot index; untouched secondary-layer and unknown bindings are preserved.
 - **Onboard profiles**: View the active profile in the header, choose a profile under **编辑配置** (Profile to edit), copy an existing profile into a free slot, or disable a profile while keeping at least one enabled.
-- **System tray & app settings**: Switch saved profiles or DPI stages from the tray menu without discarding an open draft in the main window, and hover over the tray icon to check battery percentage. Under **应用设置** (App settings), configure window-close behavior (ask every time, hide to tray, exit, or minimize to taskbar with tray icon) and launch at Windows sign-in.
+- **System tray & app settings**: Check the battery level and switch saved profiles or DPI stages from the tray menu while keeping any open draft. The tray tooltip also shows the battery level. Under **应用设置** (App settings), configure window-close behavior (ask every time, hide to tray, exit, or minimize to taskbar with tray icon) and launch at Windows sign-in.
 
 ### Scope and limitations
 

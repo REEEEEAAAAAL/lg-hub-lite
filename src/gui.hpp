@@ -2,8 +2,10 @@
 #include "gui_backend.hpp"
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <functional>
 #include <thread>
+#include <uxtheme.h>
 #include <variant>
 
 namespace lgh::gui {
@@ -41,6 +43,14 @@ struct ProfileRead {
 struct RuntimeSelection {
     Snapshot snapshot;
     bool follow_active_profile;
+};
+/** 托盘自绘菜单项的测量与绘制上下文，生命周期由宿主窗口的菜单生命周期托管。 */
+struct TrayMenuItem {
+    std::wstring text;
+    int max_text_width = 0;
+    int padding = 0;
+    int width_bias = 0;
+    bool has_submenu = false;
 };
 using Outcome = std::variant<std::monostate, ReadOutcome, ImportedEvidence, SaveResult, DpiReadback,
                              ProfileRead, RuntimeSelection, Failure>;
@@ -116,6 +126,11 @@ struct Window {
     std::optional<std::uint16_t> profile_change_target;
     std::optional<POINT> pending_tray_menu;
     bool ignore_tray_left_up = false;
+    mutable std::deque<TrayMenuItem> tray_items;
+    mutable HFONT tray_font = nullptr, tray_bold_font = nullptr;
+    mutable HTHEME tray_theme = nullptr;
+    mutable int tray_item_height = 0;
+    mutable UINT tray_dpi = 0;
     std::function<void()> after_preview;
     bool preview_blocked = false;
     bool rendering = false;
@@ -189,7 +204,10 @@ struct Window {
     /** 保留草稿并恢复预览前的 DPI。仅托盘模式需要先确认通知区入口可用。 */
     void minimize(bool keep_taskbar = false);
     void open();
-    HMENU create_tray_menu() const;
+    HMENU create_tray_menu(std::optional<POINT> anchor = {}) const;
+    void clear_tray_menu() const;
+    void measure_tray_item(MEASUREITEMSTRUCT&) const;
+    void draw_tray_item(const DRAWITEMSTRUCT&) const;
     void tray_menu(POINT point, bool refresh = true);
     void switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot);
     int ask(std::wstring_view title, std::wstring_view description,

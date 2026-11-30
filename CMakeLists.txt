@@ -28,7 +28,7 @@ if(WIN32)
   set_target_properties(lghub-lite PROPERTIES OUTPUT_NAME "lghub-lite-cli")
   target_link_libraries(lghub-lite PRIVATE lgh_windows)
   add_library(lgh_editor_win src/gui.cpp src/gui_view.cpp src/gui_backend.cpp)
-  target_link_libraries(lgh_editor_win PUBLIC lgh_windows comctl32 shell32 shlwapi ole32 uuid dwmapi imm32 msimg32)
+  target_link_libraries(lgh_editor_win PUBLIC lgh_windows comctl32 shell32 shlwapi ole32 uuid dwmapi imm32 msimg32 uxtheme)
   add_executable(LGHubLite WIN32 src/gui_main.cpp src/gui.rc)
   set_target_properties(LGHubLite PROPERTIES OUTPUT_NAME "LG Hub Lite")
   set_source_files_properties(src/gui.rc PROPERTIES OBJECT_DEPENDS
