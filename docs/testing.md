@@ -4,15 +4,15 @@
 
 ## 只读诊断与本机验收
 
-以下 PowerShell 示例从源码仓库根目录运行，使用[只读 MinGW 构建](../README.md#构建与测试)生成的 CLI。直接运行 CLI 可查看全部参数和该构建的写入开关。便携包只包含图形程序和文档。
+以下 PowerShell 示例从 [GitHub Release](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases) 解压后的目录运行，图形程序与 CLI 位于同一目录。从源码运行时，在仓库根目录将下面的 `$cli` 改为构建目录中的 CLI 路径，例如 `'.\build\lghub-lite-cli.exe'`。单独执行 `cmake --install` 时，CLI 保留在构建目录。直接运行 CLI 可查看参数及写入开关。默认构建启用写入，保存与恢复需要本机验收文件。使用 `-DLGH_ENABLE_DEVICE_WRITES=OFF` 可构建只读版。
 
 ### 采集并比对快照
 
 先用 USB 数据线直连鼠标。`enumerate` 列出当前罗技 HID 厂商集合，选择输入、输出报告长度均至少为 20 字节的鼠标接口。集合序号以本次枚举为准，USB 直连的设备索引为 `255`。
 
 ```powershell
-$cli = '.\build-readonly\lghub-lite-cli.exe'
-$evidenceDir = Join-Path '.\docs\internal' (Get-Date -Format 'yyyyMMdd-HHmmss')
+$cli = '.\lghub-lite-cli.exe'
+$evidenceDir = Join-Path $env:LOCALAPPDATA ('LGHubLite\acceptance\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
 & $cli enumerate
 $collection = Read-Host '输入 USB 直连鼠标的集合序号'
@@ -33,7 +33,7 @@ $second = Join-Path $evidenceDir $secondName
 & $cli compare $wired $second
 ```
 
-每次 `diagnose` 连续读取两次，板载数据一致才保存到新文件。`compare` 校验两份快照的身份、固件、能力、描述符、目录和全部配置扇区。活动主固件报告中的连接 PID 可以随连接方式变化，但必须属于同一型号。比较失败时先排查外部配置变化，再重新采集。未知板载格式仅可诊断。
+每次 `diagnose` 连续读取两次，板载数据一致时才保存。每次采集请使用新的文件路径，避免覆盖以前的快照。`compare` 校验两份快照的身份、固件、能力、描述符、目录和全部配置扇区。活动主固件报告中的连接 PID 可以随连接方式变化，但必须属于同一型号。比较失败时先排查外部配置变化，再重新采集。未知板载格式仅可诊断。
 
 ### 核对实体按键与原生动作
 
@@ -47,7 +47,7 @@ $second = Join-Path $evidenceDir $secondName
 
 `verify-buttons` 在前台逐键提示，按 Enter 后只按下并松开指定按键。可输入 `1` 跳过、`2` 结束，续测时使用新日志路径，并在命令末尾追加旧日志路径。日志记录的是 `0x8110` 报告位，仍需对照实际板载绑定确认协议槽位。没有事件的按键保留待核实状态。
 
-在两份快照旁创建 `acceptance.txt`，只填写实机核对的项目。先确认配置布局，包括 DPI 的小端编码、普通层绑定的起始偏移 32 和扇区末两字节的大端 CRC。G502 X LIGHTSPEED 已核对的备用层起始偏移为 96。
+在两份快照旁创建 `acceptance.txt`，只填写实机核对的项目。先确认配置布局，包括 DPI 的小端编码、普通层绑定的起始偏移 32 和扇区末两字节的大端 CRC。G502 X LIGHTSPEED 已核对的备用层起始偏移为 96。完成后在界面中点「选取验收文件夹」并选择 `$evidenceDir` 指向的目录。
 
 | 记录格式 | 填写依据 |
 | --- | --- |
@@ -85,7 +85,7 @@ button 1 key 6 3
 
 ## 写入与恢复顺序
 
-关闭 G HUB、Onboard Memory Manager（OMM）和 Logitech Gaming Software。使用写入版 CLI，以 `diagnose` 重新取得当前连接的原始快照作为操作基准，保存到新文件。下列为子命令的参数顺序，尖括号内填实际值，方括号内为可选项。
+关闭 G HUB、Onboard Memory Manager（OMM）和 Logitech Gaming Software。使用启用写入的 CLI，以 `diagnose` 重新取得当前连接的原始快照作为操作基准，保存到新文件。下列为子命令的参数顺序，尖括号内填实际值，方括号内为可选项。
 
 ```text
 save <集合序号> <设备索引> <最新原始快照> <补丁文件> <有线快照> <第二份快照> <验收文件> [--use-onboard] [--dpi-slot=0..4]
@@ -120,7 +120,7 @@ acceptance <集合序号> <设备索引> <有线快照> <无线快照> <验收�
 - 有线和无线均通过单键、快捷键、禁用、鼠标动作、七种媒体动作、DPI 和配置切换验证。
 - 三类板载设置通过读回、程序退出、断电、接收器重插和备份恢复。最终 6 个扇区共 1530 字节与原始快照一致。
 - 普通用户进程通过保存和恢复。无线休眠或刚重连导致设备暂不可用时，唤醒后从新会话读取。
-- MinGW-w64 GCC/G++ 16.2.0 的默认和写入构建通过 CTest。MSVC 路径尚未运行。
+- MinGW-w64 GCC/G++ 16.2.0 的写入与只读 Release 构建通过 CTest。MSVC 构建尚未实测。
 
 下表记录前台连续移动五秒时测得的 Windows Raw Input 事件频率。
 
@@ -135,7 +135,7 @@ acceptance <集合序号> <设备索引> <有线快照> <无线快照> <验收�
 
 2026-11-28 的界面复核使用 LIGHTSPEED 接收器连接 G502 X LIGHTSPEED。在 Windows 150% 缩放下，1032 × 744 与 680 × 604 逻辑像素的客户区都能完整显示刻度和五档名称。两种 Release 构建均通过 `core` 与 `editor_flow`。本轮实机操作只读取配置并查看界面，DPI 试用与草稿交互使用内存设备后端。托盘电量文案和缓存已通过自动化测试，系统通知区浮窗另行人工核对。
 
-- 在默认与写入 Release 构建运行 CTest。`core` 覆盖协议、配置服务及草稿字段，`editor_flow` 模拟重连、外部修改、写入冲突、状态待核实、成功读回和可恢复 CRC 损坏。
+- 在写入与只读 Release 构建运行 CTest。`core` 覆盖协议、配置服务及草稿字段，`editor_flow` 模拟重连、外部修改、写入冲突、状态待核实、成功读回和可恢复 CRC 损坏。
 - Windows 上分别以无线接收器和 USB 数据线打开 `LG Hub Lite.exe`。选取本机验收文件夹，确认设备、连接方式、运行 DPI、运行回报率和生效配置与只读诊断一致。
 - 在相同的配置和缩放下，对照普通窗口与紧凑窗口。核对「档号 · DPI」位于引线末端，各刻线等高，超过 4000 DPI 的压缩区均匀细分。刻度数字底部与边框、边框与下方档位名称之间应有相近的留白。首次点选档位后，输入光标应在末尾，再次点击输入框应能定位到指定数字。
 - 在按键映射页对照设备绑定与草稿，在回报率页对照已存值、草稿值、顶部运行值及每档报告间隔。打开关闭方式和未保存草稿弹窗，核对深色底面能与主窗口分辨，Tab 焦点及默认操作清晰可见。仅检查外观时按 Esc 返回。拖动、改值和保存流程可用内存设备后端验证。
@@ -158,7 +158,7 @@ acceptance <集合序号> <设备索引> <有线快照> <无线快照> <验收�
 
 ### 应用设置验收
 
-2026-11-12，应用设置、关闭行为和登录自启实机验收通过。MinGW-w64 GCC 16.2.0 x64 的只读与写入 Release 构建均通过 `core` 和 `editor_flow`。便携版核对了启动项的登记和移除、后台实例的恢复，以及 150% 缩放下「记住我的选择」背景与弹窗底色一致。
+2026-11-12，实机核对了应用设置、关闭行为、启动项的登记和移除、后台实例恢复，以及 150% 缩放下「记住我的选择」的弹窗底色。实际退出并重新登录 Windows 的步骤仍待验证。MinGW-w64 GCC 16.2.0 x64 的只读与写入 Release 构建均通过 `core` 和 `editor_flow`。
 
 复测顺序如下。
 
