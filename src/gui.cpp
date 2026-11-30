@@ -118,17 +118,12 @@ std::wstring failure_text(const Failure& failure) {
     return failure.message;
 }
 
-/** 模态层使用低饱和度深灰蓝和独立外边框。系统高对比度模式保留用户选择的配色。 */
+/** 模态窗口沿用主面板及按钮配色，用窗口边框与下层内容分隔。 */
 struct DialogAppearance {
     Window::Palette palette;
     HBRUSH background;
 
     explicit DialogAppearance(const Window::Palette& source) : palette(source) {
-        if (!palette.high_contrast) {
-            palette.panel = RGB(41, 49, 58);
-            palette.field = RGB(46, 55, 65);
-            palette.divider = RGB(93, 108, 121);
-        }
         palette.bg = palette.panel;
         background = CreateSolidBrush(palette.bg);
     }
@@ -139,7 +134,7 @@ struct DialogAppearance {
         DwmSetWindowAttribute(dialog, 20, &dark, sizeof(dark));
         if (!dark) return;
         DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &palette.panel, sizeof(palette.panel));
-        DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &palette.divider, sizeof(palette.divider));
+        DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &palette.border, sizeof(palette.border));
     }
 };
 

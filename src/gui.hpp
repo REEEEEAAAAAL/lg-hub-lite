@@ -87,7 +87,7 @@ struct Window {
     bool status_warning = false, save_ready = false;
 
     struct Palette {
-        COLORREF bg, panel, plot, field, read_only, border, divider, text, secondary, disabled;
+        COLORREF bg, panel, plot, field, raised, read_only, border, divider, text, secondary, disabled;
         COLORREF accent, on_accent, accent_bg, hover, pressed, warning, ok;
         bool high_contrast;
     } color{};

@@ -14,8 +14,8 @@ constexpr auto physical = std::to_array<const wchar_t*>({
 constexpr auto modifier_names = std::to_array<const wchar_t*>({
     L"左 Ctrl", L"左 Shift", L"左 Alt", L"左 Win", L"右 Ctrl", L"右 Shift", L"右 Alt", L"右 Win"
 });
-constexpr std::array dpi_colors{RGB(198, 217, 242), RGB(246, 179, 127), RGB(116, 223, 205),
-                                RGB(246, 211, 121), RGB(212, 174, 242)};
+constexpr std::array dpi_colors{RGB(157, 201, 255), RGB(255, 174, 130), RGB(106, 221, 193),
+                                RGB(249, 210, 112), RGB(206, 171, 252)};
 
 // 布局令牌以 96 DPI 逻辑像素定义，主窗口和控件共用。
 constexpr int gutter = 24, inset = 20, gap = 8, row = Window::control_height, quiet_row = 28;
@@ -337,7 +337,8 @@ void relief(HDC dc, RECT box, int radius, COLORREF face, COLORREF border,
             const Window::Palette& palette, bool inset_face = false) {
     rounded(dc, box, radius, face, border);
     if (palette.high_contrast || box.right - box.left <= 2 * radius) return;
-    const auto light = mix(face, palette.text, 13), shade = mix(face, RGB(0, 0, 0), 35);
+    const auto light = mix(face, palette.text, inset_face ? 4 : 8);
+    const auto shade = mix(face, RGB(0, 0, 0), inset_face ? 32 : 22);
     const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
     line(dc, box.left + radius, box.top + 1, box.right - radius, box.top + 1, inset_face ? shade : light);
     line(dc, box.left + radius, box.bottom - 2, box.right - radius, box.bottom - 2, inset_face ? light : shade);
@@ -587,18 +588,20 @@ void Window::theme() {
     if (high_contrast) {
         const auto surface = GetSysColor(COLOR_WINDOW);
         const auto text = GetSysColor(COLOR_WINDOWTEXT);
-        color = {.bg = surface, .panel = surface, .plot = surface, .field = surface, .read_only = surface,
+        color = {.bg = surface, .panel = surface, .plot = surface, .field = surface, .raised = surface, .read_only = surface,
                  .border = text, .divider = text, .text = text, .secondary = text, .disabled = GetSysColor(COLOR_GRAYTEXT),
                  .accent = GetSysColor(COLOR_HIGHLIGHT), .on_accent = GetSysColor(COLOR_HIGHLIGHTTEXT),
                  .accent_bg = surface, .hover = surface, .pressed = surface, .warning = text, .ok = text,
                  .high_contrast = true};
     } else {
-        color = {.bg = RGB(23, 27, 32), .panel = RGB(34, 40, 47), .plot = RGB(24, 30, 36), .field = RGB(41, 49, 57),
-                 .read_only = RGB(32, 38, 45), .border = RGB(91, 107, 119), .divider = RGB(62, 73, 82), .text = RGB(237, 241, 244),
-                 .secondary = RGB(181, 193, 202), .disabled = RGB(137, 148, 158),
-                 .accent = RGB(125, 223, 204), .on_accent = RGB(16, 42, 38), .accent_bg = RGB(37, 65, 62),
-                 .hover = RGB(53, 64, 72), .pressed = RGB(29, 36, 42),
-                 .warning = RGB(246, 197, 127), .ok = RGB(163, 215, 184), .high_contrast = false};
+        // 输入槽低于面板，按钮高于面板；选中和焦点共用青绿色，档位颜色单独保留。
+        color = {.bg = RGB(11, 16, 22), .panel = RGB(24, 33, 44), .plot = RGB(13, 21, 30),
+                 .field = RGB(16, 26, 37), .raised = RGB(36, 49, 63), .read_only = RGB(21, 29, 39),
+                 .border = RGB(89, 110, 130), .divider = RGB(48, 65, 81), .text = RGB(237, 244, 250),
+                 .secondary = RGB(166, 186, 203), .disabled = RGB(125, 144, 161),
+                 .accent = RGB(96, 223, 204), .on_accent = RGB(8, 36, 36), .accent_bg = RGB(20, 56, 58),
+                 .hover = RGB(43, 63, 79), .pressed = RGB(17, 30, 42),
+                 .warning = RGB(251, 196, 119), .ok = RGB(144, 210, 172), .high_contrast = false};
     }
     const BOOL dark = !high_contrast;
     const COLORREF caption = high_contrast ? DWMWA_COLOR_DEFAULT : color.bg;
@@ -1530,10 +1533,15 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
     } else if (view_switch || tab) {
         fill(dc, rect, surface);
         if (selected_item || hot || pressed) {
-            const auto face = selected_item ? (palette.high_contrast ? palette.accent : palette.accent_bg) :
-                              pressed ? palette.pressed : palette.hover;
-            rounded(dc, rect, scale(control_radius), face, selected_item ?
-                    (palette.high_contrast ? palette.accent : mix(face, palette.accent, 35)) : palette.divider);
+            const auto face = selected_item && palette.high_contrast ? palette.accent :
+                pressed ? palette.pressed : selected_item && hot ? mix(palette.accent_bg, palette.accent, 8) :
+                selected_item ? palette.accent_bg : palette.hover;
+            rounded(dc, rect, scale(control_radius), face, face);
+            if (selected_item) {
+                const auto center = (rect.left + rect.right) / 2;
+                fill(dc, {center - scale(12), rect.bottom - scale(3), center + scale(12), rect.bottom - scale(1)},
+                     palette.high_contrast ? palette.on_accent : palette.accent);
+            }
         }
         foreground = selected_item ? (palette.high_contrast ? palette.on_accent : palette.accent) :
                      hot ? palette.text : palette.secondary;
@@ -1543,8 +1551,8 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
             pressed ? mix(palette.accent, palette.on_accent, 17) : hot ? mix(palette.accent, palette.text, 15) : palette.accent;
         const auto face = primary ? primary_face : (selected_item && !disabled && palette.high_contrast) ? palette.accent :
             disabled ? save && save_ready ? palette.read_only : surface :
-            pressed ? palette.pressed : selected_item ? palette.accent_bg : hot ? palette.hover :
-            dpi_toggle ? palette.read_only : palette.field;
+            pressed ? palette.pressed : selected_item && hot ? mix(palette.accent_bg, palette.accent, 8) :
+            selected_item ? palette.accent_bg : hot ? palette.hover : dpi_toggle ? palette.read_only : palette.raised;
         const auto border = primary && pressed ? palette.on_accent :
             primary && hot ? palette.text : primary || selected_item || focused || (hot && palette.high_contrast) ? palette.accent :
             hot ? palette.secondary : disabled || dpi_toggle || diagram_label ? palette.divider : palette.border;
@@ -1659,8 +1667,9 @@ void Window::paint_marker_track(HWND canvas, HDC dc) {
         const auto tint = dpi_tint(point.slot);
         const auto text = std::to_wstring(point.slot + 1) + L" · " + std::to_wstring(draft->dpi.values[point.slot]);
         const bool active = marker == point.slot;
-        const auto face = active && !color.high_contrast ? mix(color.plot, tint, 12) : color.plot;
-        rounded(dc, label, scale(5), face, active ? tint : color.divider);
+        const auto face = color.high_contrast ? color.plot : mix(color.plot, tint, active ? 14 : 5);
+        const auto edge = color.high_contrast ? color.text : mix(color.plot, tint, 25);
+        rounded(dc, label, scale(5), face, active ? tint : edge);
         SelectObject(dc, active ? strong_font : normal_font);
         SetTextColor(dc, tint);
         DrawTextW(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
