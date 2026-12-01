@@ -2,6 +2,7 @@
 #include <cmath>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <fstream>
 #include <iostream>
 
 using namespace lgh;
@@ -937,11 +938,54 @@ void check_tray_menu_symmetry() {
     check(!round_small_supported || !probe.saw_legacy_shadow,
           "Owner-drawn tray menu fell back to the directional legacy SysShadow");
 }
+
+void check_evidence_record_names() {
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("lgh-evidence-" + std::to_string(GetCurrentProcessId()));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } cleanup{dir};
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto wired = sample();
+    wired.connection = Connection::wired;
+    auto wireless = wired;
+    wireless.connection = Connection::wireless;
+    write_snapshot(dir / L"wired.lghsnap", wired);
+    write_snapshot(dir / L"wireless.lghsnap", wireless);
+
+    auto backend = make_live_backend();
+    const auto write_record = [&](const wchar_t* name, const char* text) {
+        std::ofstream file(dir / name);
+        file << text;
+    };
+
+    bool missing_failed = false;
+    try { (void)backend->load_evidence(dir); }
+    catch (const Error&) { missing_failed = true; }
+    check(missing_failed, "Loading a folder without validation.txt or acceptance.txt should fail");
+
+    write_record(L"acceptance.txt", "layout-confirmed\nbutton 1\n");
+    const auto legacy = backend->load_evidence(dir);
+    check(legacy.verified_buttons == std::vector<unsigned>{1},
+          "Live backend should keep loading legacy acceptance.txt folders");
+
+    write_record(L"validation.txt", "layout-confirmed\nbutton 2\n");
+    const auto current = backend->load_evidence(dir);
+    check(current.verified_buttons == std::vector<unsigned>{2},
+          "Live backend should prefer validation.txt over legacy acceptance.txt");
+}
 }
 
 int main() {
     try {
         check_photos();
+        check_evidence_record_names();
         check_dpi_preview();
         check_dpi_recovery(true);
         check_dpi_recovery(false);

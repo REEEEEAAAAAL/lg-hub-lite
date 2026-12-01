@@ -19,7 +19,7 @@
 
 LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置罗技 G502 系列鼠标的板载内存，无需安装或后台常驻 Logitech G HUB / Onboard Memory Manager（OMM）。
 
-默认构建启用写入能力（`LGH_ENABLE_DEVICE_WRITES=ON`）。加载本机验收材料前，可以查看配置并在设备条件允许时试调实时 DPI。保存、恢复和托盘切换需要两份匹配的只读快照及实机核对的验收记录。每次持久写入前，程序会自动备份完整板载配置到 `%LOCALAPPDATA%\LGHubLite\backups`，写后逐字节校验。纯只读构建可禁用设备写入与 DPI 试用。
+**只想查看鼠标设置？** 连接鼠标后即可查看当前板载配置。首次要实时试用 DPI、把设置保存到鼠标、恢复备份，或从托盘切换配置与 DPI 档位时，需要先[为这只鼠标准备验证文件夹](#首次保存前准备验证文件夹)。每次写入前，程序都会先自动备份鼠标里的完整配置。
 
 ## 界面截图
 
@@ -57,7 +57,8 @@ LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置罗技 G502 系列
 ## 包含程序
 
 - `LG Hub Lite.exe`：图形配置端，负责查看设备状态、编辑板载配置、实时试用 DPI、系统托盘切换及管理备份恢复。
-- `lghub-lite-cli.exe`：命令行诊断与验收工具，负责枚举 HID 集合、采集和比对只读双快照（`.lghsnap`）、核对实体按键、生成离线草稿以及通过 CLI 执行保存和恢复。
+- `prepare-validation.bat`（调用 `scripts/prepare-validation.ps1`）：双击运行的一键验证引导脚本，自动识别鼠标、完成两份快照采集与比对，并引导生成 `validation.txt`。
+- `lghub-lite-cli.exe`：命令行诊断工具，供上述引导脚本调用，也可在 PowerShell 中手动核对按键、制作离线草稿、保存或恢复配置。
 
 ## 兼容型号
 
@@ -87,46 +88,69 @@ G502 HERO 包括使用相同设备 ID 的 SE、K/DA 等版本。G502 X LIGHTSPEE
 - **系统要求**：仅支持 64 位 Windows 10 / 11。
 - **界面语言**：图形界面当前仅提供简体中文。
 - **软件互斥**：写入、切换配置与试用 DPI 前，须关闭 Logitech G HUB、Onboard Memory Manager（OMM）和 Logitech Gaming Software。
-- **范围边界**：不支持宏编程与灯效（RGB）编辑；可修改的按键槽位与动作以本机 `acceptance.txt` 记录为准。
+- **范围边界**：不支持宏编程与灯效（RGB）编辑；可修改的按键和动作以本机 `validation.txt` 记录为准。
 
 ## 开始使用
 
-从 [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1) 下载并解压 `lg-hub-lite-v0.1.1-win64.zip`。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。可用 PowerShell 的 `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` 与同一 Release 的 Assets 列表中 ZIP 文件旁的 SHA-256 核对。
+在 [GitHub 最新发布页](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest)的 Assets 列表中，下载并解压 `lg-hub-lite-*-win64.zip` 便携包。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`prepare-validation.bat`、`scripts/prepare-validation.ps1`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。校验时，在 PowerShell 中运行 `Get-FileHash -LiteralPath '<ZIP 文件路径>' -Algorithm SHA256`，将占位符替换为下载的 ZIP 文件路径，再与同页 Assets 列表中该文件旁的 SHA-256 核对。
 
-1. **连接并读取。** 接上 USB 数据线或插入接收器，运行便携目录中的 `LG Hub Lite.exe`，在「设备连接」中选择鼠标。无线鼠标休眠时，先移动唤醒再点「重新读取」。只查看当前设置到此即可。
-2. **启用保存。** 关闭 G HUB、OMM 和 Logitech Gaming Software。按[写入与恢复](#写入与恢复)用 `lghub-lite-cli.exe` 为这只鼠标生成双快照与 `acceptance.txt`，再打开右上角「应用设置」，点击「选取验收文件夹」选择该目录。程序会为当前用户记住路径，后续无需重复选取。
-3. **编辑并保存。** 在「编辑配置」中选择目标配置，调整设置后点「保存到鼠标」。保存成功后，目标配置和所选 DPI 档位立即生效。鼠标处于主机模式时，程序会先请求确认切换到板载模式。
+1. **连接并读取。** 接上 USB 数据线或插入接收器，运行便携目录中的 `LG Hub Lite.exe`，在「设备连接」中选择鼠标。无线鼠标休眠时，先移动唤醒再点「重新读取」。只查看设置到此即可。
+2. **首次启用写入（每只鼠标一次）。** 如果右上角「应用设置」已显示「已载入，适用于当前鼠标。」，可跳过；否则双击便携目录里的 `prepare-validation.bat` 按引导完成[验证文件夹准备](#首次保存前准备验证文件夹)。
+3. **编辑并保存。** 在「编辑配置」中选择目标配置，调整设置后点「保存到鼠标」。保存成功后，目标配置和所选 DPI 档位立即生效；若鼠标处于主机模式，程序会先请求确认切换到板载模式。
 
 ## 写入与恢复
 
-### 为什么需要本机验收
+### 首次保存前准备验证文件夹
 
-不同型号、固件或板载格式版本的内存扇区和按键槽位可能不同。通过“两次独立只读快照一致 + 实机核对的 `acceptance.txt`”校验设备身份、固件与格式，可以避免将未经确认的布局写入真实硬件。
+不同鼠标或固件存储配置、给按键编号的方式可能不同，因此首次写入前需要在本机建一个**验证文件夹**，放进 **3 个文件**：2 份鼠标设置快照（`.lghsnap`）和 1 份你的确认记录（`validation.txt`）。
 
-本机验收文件夹需要 `acceptance.txt` 和两份独立读取、比对一致的快照，且必须来自同一只鼠标、同一固件和相同的板载配置：
+**推荐方式（一键脚本引导）：**
 
-| 设备类型 | 第一份快照 | 第二份快照 |
-| --- | --- | --- |
-| 带接收器的型号 | USB 直连，`wired.lghsnap` | 切换到接收器，`wireless.lghsnap` |
-| 纯有线型号 | USB 直连，`wired.lghsnap` | 拔插鼠标后再次读取，`wired-repeat.lghsnap` |
+1. **退出罗技官方软件，双击运行 `prepare-validation.bat`。** 保持 G HUB、Onboard Memory Manager 和 Logitech Gaming Software 已完全关闭（托盘图标也要退出），在解压目录中双击 `prepare-validation.bat`，按窗口提示依次完成：
+   - **第 1 步（有线读取）**：用 USB 数据线连接鼠标（无线鼠标先拔掉接收器），按回车，脚本会自动识别鼠标并保存第 1 份快照 `wired.lghsnap`。若格式仅支持诊断，可选择保存这一份快照后结束。
+   - **第 2 步（重连比对）**：按提示拔掉数据线改用接收器（纯有线鼠标拔插数据线），按回车，脚本会自动搜索鼠标、保存第 2 份快照并完成比对。
+   - **第 3 步（核对并生成 `validation.txt`）**：对照自己的板载配置，核对 DPI 档位、默认档和实体按键的实际功能。已核对布局时输入 `Y`，直接回车会保留快照并结束。随后，**只改 DPI、回报率或管理/恢复配置**时选 `1`；**还要修改按键映射**时选 `2`，按提示确认你要改的按键槽位与动作。
+2. **在程序里选择验证文件夹。** 脚本结束时会自动把文件夹路径复制到剪贴板。打开 `LG Hub Lite.exe`，点击右上角「应用设置」→「选择验证文件夹」，在弹窗底部「文件夹」框按 `Ctrl+V` 粘贴并确认。看到 **「已载入，适用于当前鼠标。」** 即完成，程序会记住路径。
 
-`acceptance.txt` 使用纯文本记录经实机核对的项目，最小结构如下（仅填写实际验证过的槽位和动作）：
+<details>
+<summary>手动在 PowerShell 中分步操作（适合排查问题或不用脚本时）</summary>
 
-```text
-layout-confirmed
-button 1
-button 9
-native-keyboard-confirmed
-action special 5 0
-```
+1. **用 USB 数据线读第 1 份快照。** 先退出 G HUB、Onboard Memory Manager 和 Logitech Gaming Software，仅用 USB 数据线连接鼠标（无线鼠标先拔掉接收器，避免列表中出现两个设备）。打开包含 `lghub-lite-cli.exe` 的文件夹，点击地址栏输入 `powershell` 并回车。
 
-其中 `layout-confirmed` 表示已核对板载结构与实体按键映射，`button N` 声明已确认的协议槽位，`native-keyboard-confirmed` 解锁编码范围内的键盘单键与组合键，`action ...` 逐项声明已验证的非键盘动作。快照和备份包含设备标识及原始配置，请妥善留在本机。完整采集与命令示例见[只读诊断与本机验收](docs/testing.md#只读诊断与本机验收)。
+   复制运行[采集并比对快照](docs/testing.md#采集并比对快照)里的**第一段命令**。提示输入「集合序号」时，在列表中找到鼠标对应且 `input`、`output` 都至少为 `20` 的那一行，输入行首数字。看到 `Stable capture saved` 表示 `wired.lghsnap` 已保存；**保留这个窗口**。
+
+2. **重新连接，读第 2 份并比对。** 保持同一只鼠标、固件和设置不变，按下表重新连接后，在刚才的窗口运行指南里的**第二段命令**：
+
+   | 你的鼠标 | 第二次怎么连接 | 生成的文件 |
+   | --- | --- | --- |
+   | 带 LIGHTSPEED 接收器 | 拔下数据线，插入接收器并移动鼠标唤醒 | `wireless.lghsnap` |
+   | 只能用线连接 | 拔下 USB 数据线再插回 | `wired-repeat.lghsnap` |
+
+   提示「集合序号」时同样选 `input`、`output` 均 ≥ `20` 的行；提示「设备索引」时，有线填 `255`，接收器通常填 `1`（对应配对槽位 `1`–`6`）。看到 `Device identity, firmware, capabilities and storage match.` 表示两份一致；若不一致，请核对所选鼠标及设置后再从第 1 步重来。
+
+3. **核对鼠标并填写 `validation.txt`。** 在同一窗口运行 `notepad (Join-Path $evidenceDir 'validation.txt')` 创建记录文件，每行一项，**只写自己实机确认过的项目**后保存：
+
+   - **只改 DPI、回报率或管理/恢复配置**：对照已知板载配置与实际按键功能，确认其与 `inspect` 的档位和绑定表一致后，写一行 `layout-confirmed` 即可。
+   - **还要修改按键**：按[核对实体按键与原生动作](docs/testing.md#核对实体按键与原生动作)确认实体按键与 `Protocol button slot <槽位号>` 的对应关系（`verify-buttons` 只检测按下信号，槽位编号仍需对照 `inspect` 或界面绑定确认），再补充已确认的 `button <槽位号>`，以及 `native-keyboard-confirmed`（键盘单键与组合键）或 `action <类型> <值> <修饰符>`。示例：
+
+   ```text
+   layout-confirmed
+   button 1
+   native-keyboard-confirmed
+   action special 5 0
+   ```
+
+4. **在应用里选择文件夹。** 在同一 PowerShell 窗口输入 `$evidenceDir` 并回车查看完整路径。打开右上角「应用设置」→「选择验证文件夹」，选中该目录并确认显示 **「已载入，适用于当前鼠标。」**。
+
+</details>
+
+快照和备份含有这只鼠标的设备标识和原始配置，请保存在本机。
 
 ### 写前备份与故障恢复
 
-- **写前校验与备份**：持久写入前，程序会复读设备并检查软件冲突及外部变化，同时将完整原始快照备份到 `%LOCALAPPDATA%\LGHubLite\backups` 并从磁盘读回校验。
-- **写后核验**：写入目标扇区后会先逐字节读回比对，一致后再激活配置并核对运行 DPI 与回报率。
-- **中断处理与还原**：若连接中断或提示「状态待核实」，先点「重新读取」（程序不会自动重试写入或回滚）。需要还原时点「恢复备份」，选择同一只鼠标的原始备份并确认要恢复的已启用配置。[保存与恢复的核验步骤](docs/testing.md#写入与恢复顺序)
+- **点「保存到鼠标」后，程序会先备份。** 它重新读取当前配置，检查其他软件是否在使用或改动鼠标，并把完整配置备份到 `%LOCALAPPDATA%\LGHubLite\backups`。确认备份能正确读回后才开始写入。
+- **写完后，程序会自动核对。** 它从鼠标读回刚写入的数据，逐字节比对，一致后再启用配置，检查实际生效的 DPI 和回报率。
+- **如果中途断开，先点「重新读取」。** 看到「状态待核实」时也这样处理。程序会等你决定下一步。需要还原时，在「编辑配置」选好目标配置后点「恢复备份」，选择这只鼠标的原始备份并确认。[保存与恢复的详细步骤](docs/testing.md#写入与恢复顺序)
 
 ## 构建与测试
 
@@ -139,9 +163,9 @@ cmake --build $buildDir --parallel 4
 ctest --test-dir $buildDir --output-on-failure
 ```
 
-构建目录中会生成 `LG Hub Lite.exe` 和命令行工具 `lghub-lite-cli.exe`（[CLI 用法与离线草稿示例](docs/testing.md)）。若需构建禁止设备写入与 DPI 试用的纯只读版本，可在配置阶段传入 `-DLGH_ENABLE_DEVICE_WRITES=OFF`（例如输出到 `build-readonly`）。
+构建目录中会生成 `LG Hub Lite.exe` 和命令行工具 `lghub-lite-cli.exe`（[CLI 用法与离线草稿示例](docs/testing.md)）。默认构建启用设备写入（`LGH_ENABLE_DEVICE_WRITES=ON`）。若需构建禁止设备写入与 DPI 试用的纯只读版本，可在配置阶段传入 `-DLGH_ENABLE_DEVICE_WRITES=OFF`（例如输出到 `build-readonly`）。
 
-执行以下命令将 `LG Hub Lite.exe`、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和[验证指南](docs/testing.md)整理到便携目录。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。`lghub-lite-cli.exe` 位于构建目录，可手动复制到便携目录。
+执行以下命令将 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、一键验证脚本（`prepare-validation.bat`、`scripts/prepare-validation.ps1`）、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和[验证指南](docs/testing.md)整理到便携目录。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"
@@ -164,7 +188,7 @@ ctest --test-dir build-msvc -C Release --output-on-failure
 
 欢迎各种形式的贡献（Issue、实机测试反馈、文档完善与 Pull Request），尤其欢迎扩展更多鼠标型号的支持——**不仅限于 G502 系列**：
 
-- **验证待测试的 G502 型号**：可按[只读诊断与本机验收](docs/testing.md#只读诊断与本机验收)完成只读探测、回报率与实体按键核对，并在 Issue 中反馈实测结果。
+- **验证待测试的 G502 型号**：可按[只读诊断与本机验证](docs/testing.md#只读诊断与本机验证)完成只读探测、回报率与实体按键核对，并在 Issue 中反馈实测结果。
 - **适配其他罗技鼠标（不限于 G502）**：图形界面目前支持已识别的 G502 系列。对其他罗技 HID++ 2.0 型号，可用 `enumerate` 列出 HID 集合、`diagnose` 尝试只读探测，以及 `inspect` 离线查看采集结果。可用信息取决于设备支持的功能，包括设备名称、固件版本、功能索引和 `0x8100` 板载内存描述符。欢迎提交 USB 或接收器 PID、HID++ 能力摘要、按键槽位核对记录或支持新型号的 PR。
 - **隐私提醒**：反馈设备信息时请只贴脱敏后的文本摘要，**切勿在 Issue 或 PR 中上传包含设备 `unit_id` 与原始配置的 `.lghsnap` 或 `.lghbackup` 文件**。
 

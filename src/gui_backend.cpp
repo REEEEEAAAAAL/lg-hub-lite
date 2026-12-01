@@ -1,5 +1,6 @@
 #include "gui_backend.hpp"
 #include <algorithm>
+#include <system_error>
 
 namespace lgh::gui {
 namespace {
@@ -120,9 +121,14 @@ public:
         return ConfigService(device, backups).change_profile(base.snapshot, evidence, sector, source);
     }
 
-    /** 按第一份快照的型号加载另一连接或独立重复捕获。 */
+    /** 按第一份快照的型号加载另一连接或独立重复捕获。优先读取新版 validation.txt，并兼容旧版 acceptance.txt。 */
     Evidence load_evidence(const std::filesystem::path& path) override {
-        return read_evidence(path / L"wired.lghsnap", {}, path / L"acceptance.txt");
+        std::error_code ec;
+        const auto validation = path / L"validation.txt";
+        const auto legacy = path / L"acceptance.txt";
+        const bool has_validation = std::filesystem::exists(validation, ec);
+        const bool has_legacy = !has_validation && std::filesystem::exists(legacy, ec);
+        return read_evidence(path / L"wired.lghsnap", {}, has_legacy ? legacy : validation);
     }
     /** 读取上次选择的本机目录。路径不可用时界面仍能打开并重新选取证据。 */
     std::filesystem::path evidence_location() override {

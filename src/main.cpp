@@ -46,12 +46,17 @@ void print(const lgh::Snapshot& s) {
         std::cout << "Known format. Hardware writes require matching captures and physical-layout validation.\n";
     } catch (const lgh::Error& e) { std::cout << "Read-only format: " << e.what() << '\n'; }
 }
-unsigned number(const char* text) {
-    std::string value(text); std::size_t end = 0;
-    lgh::require(!value.empty() && value.find_first_not_of("0123456789") == std::string::npos, "Invalid numeric argument");
-    auto result = std::stoul(value, &end, 10);
-    lgh::require(end == value.size() && result <= 65535, "Invalid numeric argument");
-    return static_cast<unsigned>(result);
+/** CLI 的宽字符参数和观测日志的 ASCII 数字共用同一十进制范围检查。 */
+template<class Char>
+unsigned number(const Char* text) {
+    lgh::require(*text, "Invalid numeric argument");
+    unsigned value = 0;
+    for (; *text; ++text) {
+        lgh::require(*text >= '0' && *text <= '9', "Invalid numeric argument");
+        value = value * 10 + static_cast<unsigned>(*text - '0');
+        lgh::require(value <= 65535, "Invalid numeric argument");
+    }
+    return value;
 }
 void show_diff(const lgh::Snapshot& base, const lgh::Snapshot& target, std::uint16_t sector) {
     const auto& before = base.sectors.at(sector);
@@ -65,12 +70,14 @@ void show_diff(const lgh::Snapshot& base, const lgh::Snapshot& target, std::uint
     std::cout << changed << " changed bytes (including CRC)\n";
 }
 }
-int main(int argc, char** argv) {
+// 保留 Windows 传入的 UTF-16 路径，避免用户名和验证文件夹名经过系统 ANSI 代码页。
+int wmain(int argc, wchar_t** argv) {
+    const std::wstring_view command = argc > 1 ? argv[1] : L"";
     // 引导文案使用 UTF-8；独立控制台不继承 Codex 终端的代码页。
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     try {
-        if (argc == 2 && std::string(argv[1]) == "enumerate") {
+        if (argc == 2 && command == L"enumerate") {
             const auto collections = lgh::enumerate_hid();
             for (std::size_t i = 0; i < collections.size(); ++i) {
                 const auto& c = collections[i];
@@ -80,7 +87,7 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        if (argc >= 4 && argc <= 5 && std::string(argv[1]) == "diagnose") {
+        if (argc >= 4 && argc <= 5 && command == L"diagnose") {
             auto collections = lgh::enumerate_hid();
             auto collection = number(argv[2]), index = number(argv[3]);
             lgh::require(collection < collections.size() && (index == 255 || (index >= 1 && index <= 6)), "Invalid collection/device index");
@@ -93,7 +100,7 @@ int main(int argc, char** argv) {
             std::cout << "Read-only diagnosis complete; no settings changed.\n";
             return 0;
         }
-        if ((argc==4 && std::string(argv[1])=="button-info") || (argc==5 && std::string(argv[1])=="observe-buttons")) {
+        if ((argc==4 && command == L"button-info") || (argc==5 && command == L"observe-buttons")) {
             auto collections=lgh::enumerate_hid();
             auto collection=number(argv[2]), index=number(argv[3]);
             lgh::require(collection<collections.size() && (index==255 || (index>=1 && index<=6)),"Invalid collection/device index");
@@ -107,7 +114,7 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
-        if((argc==5 || argc==6) && std::string(argv[1])=="verify-buttons") {
+        if((argc==5 || argc==6) && command == L"verify-buttons") {
             SetConsoleTitleW(L"LG Hub Lite - 鼠标逐键核对（只读）");
             const std::filesystem::path log_path(argv[4]);
             lgh::require(!std::filesystem::exists(log_path),"Observation log already exists");
@@ -127,7 +134,7 @@ int main(int argc, char** argv) {
             std::set<unsigned> observed;
             std::map<std::string,unsigned> previous;
             if(argc==6) {
-                std::ifstream old(argv[5]); lgh::require(old.good(),"Cannot read earlier observation log");
+                std::ifstream old(std::filesystem::path{argv[5]}); lgh::require(old.good(),"Cannot read earlier observation log");
                 std::string line; unsigned lines=0;
                 const std::string prefix="OBSERVED spy-bit=";
                 while(std::getline(old,line)) {
@@ -187,8 +194,8 @@ int main(int argc, char** argv) {
             std::string close; std::getline(std::cin,close);
             return completed==11 ? 0 : 1;
         }
-        if (argc == 3 && std::string(argv[1]) == "inspect") { print(lgh::read_snapshot(argv[2])); return 0; }
-        if(argc>=8 && argc<=10 && std::string(argv[1])=="acceptance") {
+        if (argc == 3 && command == L"inspect") { print(lgh::read_snapshot(argv[2])); return 0; }
+        if(argc>=8 && argc<=10 && command == L"acceptance") {
             lgh::require(lgh::live_writes_enabled(),"Acceptance requires the hardware-test build",lgh::Errc::unsupported);
             auto collections=lgh::enumerate_hid(); auto collection=number(argv[2]), index=number(argv[3]);
             lgh::require(collection<collections.size() && (index==255 || (index>=1 && index<=6)),"Invalid collection/device index");
@@ -198,7 +205,7 @@ int main(int argc, char** argv) {
             lgh::require(argc!=10 || (last>0 && last>=first),"Invalid acceptance range");
             return lgh::run_acceptance(collections[collection],static_cast<std::uint8_t>(index),evidence,argv[7],first,last);
         }
-        if (argc == 4 && std::string(argv[1]) == "compare") {
+        if (argc == 4 && command == L"compare") {
             auto wired = lgh::read_snapshot(argv[2]), second = lgh::read_snapshot(argv[3]);
             std::cout << "Identity: name=" << (wired.identity.name == second.identity.name)
                       << " unit=" << (wired.identity.unit_id == second.identity.unit_id)
@@ -220,23 +227,23 @@ int main(int argc, char** argv) {
             std::cout << "Device identity, firmware, capabilities and storage match. Physical layout acceptance is still required.\n";
             return 0;
         }
-        if (argc == 5 && std::string(argv[1]) == "draft") {
+        if (argc == 5 && command == L"draft") {
             auto base = lgh::read_snapshot(argv[2]); auto patch = lgh::read_patch(argv[3]);
             auto target = base; target.sectors.at(patch.sector) = lgh::apply_patch(base, patch);
             show_diff(base, target, patch.sector); lgh::write_snapshot(argv[4], target);
             std::cout << "Local draft saved; device not accessed.\n"; return 0;
         }
-        if (argc >= 9 && (std::string(argv[1]) == "save" || std::string(argv[1]) == "restore")) {
-            const bool restore = std::string(argv[1]) == "restore";
+        if (argc >= 9 && (command == L"save" || command == L"restore")) {
+            const bool restore = command == L"restore";
             const int required = restore ? 10 : 9;
             lgh::require(argc >= required && argc <= required + 2, "Invalid save/restore arguments");
             lgh::require(lgh::live_writes_enabled(), "This build disables device writes; finish phase 1 acceptance first", lgh::Errc::unsupported);
             bool onboard = false; std::optional<std::uint8_t> dpi;
             for (int i = required; i < argc; ++i) {
-                const std::string flag(argv[i]);
-                if (flag == "--use-onboard" && !onboard) onboard = true;
-                else if (flag.starts_with("--dpi-slot=") && !dpi && !restore) {
-                    auto value = number(flag.c_str()+11); lgh::require(value < 5, "Invalid active DPI slot");
+                const std::wstring_view flag(argv[i]);
+                if (flag == L"--use-onboard" && !onboard) onboard = true;
+                else if (flag.starts_with(L"--dpi-slot=") && !dpi && !restore) {
+                    auto value = number(flag.data()+11); lgh::require(value < 5, "Invalid active DPI slot");
                     dpi = static_cast<std::uint8_t>(value);
                 } else throw lgh::Error(lgh::Errc::invalid, "Unknown or duplicate save flag");
             }
@@ -258,7 +265,10 @@ int main(int argc, char** argv) {
             });
             const auto result = job.get();
             std::cout << result.detail << '\n';
-            if (!result.backup.empty()) std::cout << "Backup: " << result.backup << '\n';
+            if (!result.backup.empty()) {
+                const auto path = result.backup.u8string();
+                std::cout << "Backup: " << std::quoted(std::string(path.begin(), path.end())) << '\n';
+            }
             return result.state == lgh::SaveState::success || result.state == lgh::SaveState::unchanged ? 0 : 1;
         }
         std::cout << "LG Hub Lite - phase 1/2 diagnostic CLI\n"
@@ -268,10 +278,10 @@ int main(int argc, char** argv) {
                   << "  observe-buttons <collection> <device index> <seconds: 1..60>\n"
                   << "  verify-buttons <collection> <device index> <new-local-log> [earlier-log]\n"
                   << "  compare <wired.lghsnap> <wireless-or-wired-repeat.lghsnap>\n"
-                  << "  acceptance <collection> <index> <wired> <wireless> <acceptance> <new-local-log> [first-case] [last-case] (G502 X LIGHTSPEED)\n"
+                  << "  acceptance <collection> <index> <wired> <wireless> <validation> <new-local-log> [first-case] [last-case] (G502 X LIGHTSPEED)\n"
                   << "  draft <base.lghsnap> <patch.txt> <draft.lghsnap>\n"
-                  << "  save <collection> <index> <base> <patch> <wired> <second-capture> <acceptance> [--use-onboard] [--dpi-slot=0..4]\n"
-                  << "  restore <collection> <index> <base> <backup> <sector> <wired> <second-capture> <acceptance> [--use-onboard]\n"
+                  << "  save <collection> <index> <base> <patch> <wired> <second-capture> <validation> [--use-onboard] [--dpi-slot=0..4]\n"
+                  << "  restore <collection> <index> <base> <backup> <sector> <wired> <second-capture> <validation> [--use-onboard]\n"
                   << "Live writes: " << (lgh::live_writes_enabled() ? "enabled (evidence required)" : "disabled in this build") << '\n';
         return argc == 1 ? 0 : 2;
     } catch (const std::exception& e) { std::cerr << "Error: " << e.what() << '\n'; return 1; }
