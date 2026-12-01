@@ -4,6 +4,7 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <future>
 #include <thread>
 #include <uxtheme.h>
 #include <variant>
@@ -13,19 +14,21 @@ inline constexpr auto window_class = L"LGHubLite.Editor.Window";
 inline constexpr auto instance_name = L"Local\\LGHubLite.Editor.Instance";
 inline constexpr auto ready_name = L"Local\\LGHubLite.Editor.Ready";
 inline constexpr auto open_message_name = L"LGHubLite.Editor.Open";
-inline constexpr UINT work_done = WM_APP + 1, tray_event = WM_APP + 2;
+inline constexpr UINT work_done = WM_APP + 1, tray_event = WM_APP + 2, update_done = WM_APP + 3;
 inline constexpr UINT_PTR profile_timer = 1;
 
 enum Id {
     device_id = 100, profile_id, evidence_id, reload_id, save_id, restore_id, discard_id,
     dpi_tab, mapping_tab, rate_tab, default_id, shift_id, activate_id, slot_id, action_id,
     top_view_id, side_view_id, settings_id, settings_back_id, close_action_id, startup_id,
+    check_update_id, repository_id, release_id, auto_update_id,
     dpi_value_first = 130, dpi_enable_first = 140, diagram_first = 150, modifier_first = 170, rate_first = 190
 };
 enum class Page { dpi, mapping, rate };
 enum class MouseView { top, side };
 // clean 是针对干净草稿的完成提示，发生下一次编辑时由未保存提示替代。
 enum class Tone { normal, ok, warning, clean };
+enum class ButtonRole { normal, primary, danger };
 struct Failure { std::wstring message; std::optional<Errc> code; };
 struct ReadOutcome { Scan scan; std::optional<Evidence> evidence; std::wstring evidence_note; };
 struct ImportedEvidence { Evidence evidence; std::filesystem::path path; bool remembered; };
@@ -75,6 +78,11 @@ struct Window {
     bool showing_settings = false;
     std::optional<bool> startup_enabled;
     std::wstring settings_error;
+    UpdateSettings updates;
+    ReleaseResult (*lookup_release)();
+    std::future<ReleaseResult> pending_update;
+    std::wstring update_message;
+    bool update_available = false;
     unsigned connection_epoch = 0, job_epoch = 0;
     std::thread worker;
     Outcome outcome;
@@ -107,11 +115,12 @@ struct Window {
     HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
          mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{},
-         evidence_label{}, evidence_status{}, evidence_directory{};
+         evidence_label{}, evidence_help{}, evidence_status{}, evidence_directory{}, version_label{}, update_status{};
     std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};
     std::vector<HWND> fonts;
     HFONT normal_font{}, small_font{}, title_font{}, heading_font{}, strong_font{};
     HWND hovered{};
+    bool show_combo_focus = false;
     int scroll_x = 0, scroll_y = 0, wheel_delta = 0;
     bool updating_scrollbars = false;
     HBRUSH bg_brush{}, panel_brush{}, dpi_panel_brush{}, field_brush{};
@@ -128,7 +137,18 @@ struct Window {
     bool unverified_preview = false;
     std::optional<std::uint16_t> profile_change_target;
     std::optional<POINT> pending_tray_menu;
+    bool in_tray_menu = false;
+    bool tray_menu_from_left_click = false;
+    bool pending_tray_from_left = false;
+    bool tray_double_clicked = false;
     bool ignore_tray_left_up = false;
+    POINT tray_left_down_point{};
+    POINT pending_tray_click_point{};
+    POINT tray_left_click_point{};
+    ULONGLONG tray_left_down_tick = 0;
+    ULONGLONG pending_tray_click_tick = 0;
+    ULONGLONG tray_left_click_tick = 0;
+    ULONGLONG ignore_tray_left_up_until = 0;
     mutable std::deque<TrayMenuItem> tray_items;
     mutable HFONT tray_font = nullptr, tray_bold_font = nullptr;
     mutable HTHEME tray_theme = nullptr;
@@ -138,7 +158,9 @@ struct Window {
     bool preview_blocked = false;
     bool rendering = false;
 
-    explicit Window(HINSTANCE module, EditorBackend& source) : instance(module), backend(source) {}
+    explicit Window(HINSTANCE module, EditorBackend& source, ReleaseResult (*lookup)() = check_github_release)
+        : instance(module), backend(source), updates(source.update_settings()), lookup_release(lookup),
+          update_available(newer_release(updates.latest_tag)) {}
     ~Window();
     LRESULT dispatch(UINT, WPARAM, LPARAM);
     void create_view();
@@ -160,7 +182,7 @@ struct Window {
     void paint_mouse(HWND, HDC);
     void hit_mouse(HWND, POINT);
     HBITMAP mouse_photo();
-    void draw_item(const DRAWITEMSTRUCT&, const Palette&, bool emphasis = false) const;
+    void draw_item(const DRAWITEMSTRUCT&, const Palette&, ButtonRole role = ButtonRole::normal) const;
     void input(int id, int notification);
     bool can_edit_dpi() const;
     std::optional<unsigned> applied_dpi_slot() const;
@@ -186,6 +208,9 @@ struct Window {
     /** 处理工作线程占用设备时排队的退出、托盘菜单和重新读取。 */
     void finish_pending(bool allow_close, bool refresh_menu);
     void choose_evidence();
+    /** 手动检查绕过每日限频，与已有检查合并，独立于鼠标读写线程。 */
+    void check_update(bool manual);
+    void finish_update();
     void save(bool exit = false);
     void restore();
     void discard();
@@ -215,8 +240,13 @@ struct Window {
     void measure_tray_item(MEASUREITEMSTRUCT&) const;
     void draw_tray_item(const DRAWITEMSTRUCT&) const;
     void tray_menu(POINT point, bool refresh = true);
+    bool handle_tray_menu_message(const MSG& msg);
+    bool near_tray_click(POINT point) const;
+    void mark_ignore_tray_left_up();
+    bool consume_ignore_tray_left_up();
     void switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dpi_slot);
     int ask(std::wstring_view title, std::wstring_view description,
-            const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id);
+            const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id,
+            int primary_id = IDYES, int danger_id = 0);
 };
 }

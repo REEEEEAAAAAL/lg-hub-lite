@@ -3,6 +3,7 @@
 #include <bit>
 #include <commctrl.h>
 #include <cstdlib>
+#include <ctime>
 #include <dbt.h>
 #include <dlgs.h>
 #include <dwmapi.h>
@@ -154,10 +155,41 @@ LRESULT CALLBACK tray_menu_subclass_proc(HWND hwnd, UINT message, WPARAM w, LPAR
     return DefSubclassProc(hwnd, message, w, l);
 }
 
+bool point_in_popup_menu(POINT pt) {
+    struct Probe { POINT pt; bool inside = false; } probe{pt};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND menu, LPARAM param) -> BOOL {
+        wchar_t name[16]{};
+        if (!IsWindowVisible(menu) || !GetClassNameW(menu, name, static_cast<int>(std::size(name))) ||
+            std::wcscmp(name, L"#32768") != 0)
+            return TRUE;
+        RECT rc{};
+        auto& state = *reinterpret_cast<Probe*>(param);
+        if (GetWindowRect(menu, &rc) && PtInRect(&rc, state.pt)) {
+            state.inside = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&probe));
+    return probe.inside;
+}
+
+POINT tray_click_point(POINT point, UINT ref_dpi) {
+    POINT cursor{};
+    const int snap = std::max(32, MulDiv(24, static_cast<int>(ref_dpi ? ref_dpi : 96), 96));
+    if (GetCursorPos(&cursor) &&
+        ((point.x == -1 && point.y == -1) ||
+         (std::abs(cursor.x - point.x) <= snap && std::abs(cursor.y - point.y) <= snap)))
+        return cursor;
+    return point;
+}
+
 struct TrayMenuHook {
     HHOOK hook = nullptr;
+    HHOOK msg_hook = nullptr;
     static inline thread_local HHOOK current = nullptr;
+    static inline thread_local HHOOK current_msg = nullptr;
     static inline thread_local bool light_surface = false;
+    static inline thread_local Window* owner = nullptr;
 
     static LRESULT CALLBACK proc(int code, WPARAM w, LPARAM l) {
         if (code == HC_ACTION) {
@@ -174,13 +206,24 @@ struct TrayMenuHook {
         return CallNextHookEx(current, code, w, l);
     }
 
-    explicit TrayMenuHook(bool custom_light) {
+    static LRESULT CALLBACK msg_proc(int code, WPARAM w, LPARAM l) {
+        if (code == MSGF_MENU && owner && owner->handle_tray_menu_message(*reinterpret_cast<const MSG*>(l)))
+            return 1;
+        return CallNextHookEx(current_msg, code, w, l);
+    }
+
+    TrayMenuHook(bool custom_light, Window* menu_owner = nullptr) {
         light_surface = custom_light;
+        owner = menu_owner;
         hook = current = SetWindowsHookExW(WH_CALLWNDPROC, proc, nullptr, GetCurrentThreadId());
+        if (owner) msg_hook = current_msg = SetWindowsHookExW(WH_MSGFILTER, msg_proc, nullptr, GetCurrentThreadId());
     }
     ~TrayMenuHook() {
+        if (msg_hook) UnhookWindowsHookEx(msg_hook);
         if (hook) UnhookWindowsHookEx(hook);
+        current_msg = nullptr;
         current = nullptr;
+        owner = nullptr;
         light_surface = false;
     }
 };
@@ -218,7 +261,7 @@ std::filesystem::path select_path(HWND owner, bool folder, const std::filesystem
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
     if (folder) options |= FOS_PICKFOLDERS;
     dialog->SetOptions(options);
-    dialog->SetTitle(folder ? L"选择包含有线、无线快照与验收记录的文件夹" : L"选择要恢复的 LG Hub Lite 备份");
+    dialog->SetTitle(folder ? L"选择含有这只鼠标的两份设置快照和 validation.txt 的文件夹" : L"选择要恢复的 LG Hub Lite 备份");
     const COMDLG_FILTERSPEC filters[]{{L"LG Hub Lite 快照和备份", L"*.lghsnap;*.lghbackup"}};
     if (!folder) dialog->SetFileTypes(1, filters);
     if (!initial.empty()) {
@@ -302,6 +345,8 @@ INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l
         SendDlgItemMessageW(dialog, 301, WM_SETFONT, reinterpret_cast<WPARAM>(choice.app.heading_font), FALSE);
         for (auto id : {IDYES, IDNO}) choice.app.style_button(GetDlgItem(dialog, id));
         choice.app.style_checkbox(GetDlgItem(dialog, chx1), choice.appearance.palette);
+        if (!choice.app.show_combo_focus)
+            SendMessageW(dialog, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
         return TRUE;
     }
     auto* choice = reinterpret_cast<CloseChoice*>(GetWindowLongPtrW(dialog, DWLP_USER));
@@ -339,30 +384,40 @@ struct Confirmation {
     std::wstring heading, text;
     const std::vector<std::pair<int, const wchar_t*>>& choices;
     int default_id;
+    int primary_id = IDYES;
+    int danger_id = 0;
 };
 
 /** 只替换外观，保留对话框管理器对原生按钮、默认动作和键盘焦点的处理。 */
 LRESULT CALLBACK confirm_button_proc(HWND child, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
     if (message == WM_ERASEBKGND) return 1;
-    if (message == WM_PAINT) {
+    if (message == WM_PAINT || message == WM_PRINTCLIENT) {
         const auto& confirmation = *reinterpret_cast<const Confirmation*>(context);
         PAINTSTRUCT paint{};
-        const auto dc = BeginPaint(child, &paint);
+        const auto dc = message == WM_PAINT ? BeginPaint(child, &paint) : reinterpret_cast<HDC>(w);
         const auto state = SendMessageW(child, BM_GETSTATE, 0, 0);
         DRAWITEMSTRUCT item{};
         item.CtlType = ODT_BUTTON;
         item.CtlID = static_cast<UINT>(GetDlgCtrlID(child));
         if (state & BST_PUSHED) item.itemState |= ODS_SELECTED;
-        if (GetFocus() == child) item.itemState |= ODS_FOCUS;
+        if (GetFocus() == child) {
+            item.itemState |= ODS_FOCUS;
+            if (SendMessageW(child, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)
+                item.itemState |= ODS_NOFOCUSRECT;
+        }
         item.hwndItem = child;
         item.hDC = dc;
         GetClientRect(child, &item.rcItem);
-        confirmation.app.draw_item(item, confirmation.appearance.palette, item.CtlID == IDYES);
-        EndPaint(child, &paint);
+        const int id = static_cast<int>(item.CtlID);
+        const auto role = id == confirmation.primary_id ? ButtonRole::primary :
+            id == confirmation.danger_id ? ButtonRole::danger : ButtonRole::normal;
+        confirmation.app.draw_item(item, confirmation.appearance.palette, role);
+        if (message == WM_PAINT) EndPaint(child, &paint);
         return 0;
     }
     const auto result = DefSubclassProc(child, message, w, l);
-    if (message == BM_SETSTATE || message == BM_SETSTYLE || message == WM_SETFOCUS || message == WM_KILLFOCUS)
+    if (message == BM_SETSTATE || message == BM_SETSTYLE || message == WM_SETFOCUS ||
+        message == WM_KILLFOCUS || message == WM_UPDATEUISTATE)
         InvalidateRect(child, nullptr, FALSE);
     return result;
 }
@@ -412,6 +467,8 @@ INT_PTR CALLBACK confirm_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
             ShowWindow(child, SW_SHOWNA);
             x += button_width + app.scale(8);
         }
+        if (!app.show_combo_focus)
+            SendMessageW(dialog, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
         SendMessageW(dialog, DM_SETDEFID, static_cast<WPARAM>(confirmation.default_id), 0);
         SetFocus(GetDlgItem(dialog, confirmation.default_id));
         return FALSE;
@@ -458,7 +515,7 @@ bool Window::matches_latest() const {
     return fresh && base && selected && same_save_baseline(base->snapshot, devices.at(*selected).snapshot);
 }
 
-/** 检查当前鼠标和固件是否受本机验收记录覆盖。仅恢复入口允许指定目标 CRC 损坏。 */
+/** 检查当前鼠标和固件是否受本机验证记录覆盖。仅恢复入口允许指定目标 CRC 损坏。 */
 bool Window::evidence_matches() const {
     if (!evidence || !base) return false;
     try { evidence->validate_for(base->snapshot, damaged); return true; }
@@ -472,10 +529,10 @@ std::wstring Window::access_issue() const {
     if (!backend.writes_enabled()) return L"此构建为只读模式。";
     if (conflicting) return L"罗技配置软件正在运行。关闭后请重新读取。";
     if (!evidence) return evidence_note.empty()
-        ? L"保存和恢复需要本机验收记录。请打开右上角「应用设置」选取验收文件夹。"
-        : L"验收文件读取失败。请打开右上角「应用设置」重新选取验收文件夹。";
+        ? L"要保存或恢复配置，请打开右上角「应用设置」选择验证文件夹。"
+        : L"验证文件读取失败。请打开右上角「应用设置」重新选择验证文件夹。";
     if (!evidence_matches())
-        return L"验收记录与当前设备、固件或配置格式不匹配。请在右上角「应用设置」更换验收文件夹。";
+        return L"验证文件与当前鼠标不匹配。请在右上角「应用设置」更换验证文件夹。";
     return {};
 }
 
@@ -541,7 +598,7 @@ void Window::read() {
         ReadOutcome result{backend.scan(), {}, {}};
         if (!path.empty()) {
             try { result.evidence = backend.load_evidence(path); }
-            catch (const std::exception& e) { result.evidence_note = L"验收文件读取失败。 " + widen(e.what()); }
+            catch (const std::exception& e) { result.evidence_note = L"验证文件读取失败。 " + widen(e.what()); }
         }
         return result;
     });
@@ -656,6 +713,7 @@ void Window::accept_result() {
             // 恢复失败时保留基准和恢复责任，下一次重新读取或放弃草稿会再次尝试。
             if (!target->slot) {
                 pending_tray_menu.reset();
+                pending_tray_from_left = false;
                 next = {};
             }
         } else {
@@ -738,7 +796,7 @@ void Window::accept_result() {
         evidence_path = std::move(imported->path);
         evidence_note.clear();
         evidence_import_error.clear();
-        status_text(imported->remembered ? L"已载入本机验收记录。" : L"已载入验收记录，本次运行有效。", Tone::ok);
+        status_text(imported->remembered ? L"已载入鼠标验证文件。" : L"已载入验证文件，本次运行有效。", Tone::ok);
     } else if (auto* runtime = std::get_if<RuntimeSelection>(&outcome)) {
         if (selected) {
             devices.at(*selected).snapshot = std::move(runtime->snapshot);
@@ -794,9 +852,10 @@ void Window::accept_result() {
         if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
             failure->code == Errc::timeout || failure->code == Errc::io ||
             (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
-        if (was_importing) evidence_import_error = L"无法载入所选验收记录。 " + failure_text(*failure);
+        if (was_importing) evidence_import_error = L"无法载入所选验证文件。 " + failure_text(*failure);
         status_text((was_write ? L"操作失败。 " : L"无法完成操作。 ") + failure_text(*failure), Tone::warning);
     }
+    const bool need_battery = was_checking_profile && !was_checking_battery && !std::holds_alternative<Failure>(outcome);
     outcome = std::monostate{};
     if (redraw) render();
     const bool exit_saved = std::exchange(close_after_save, false) && saved;
@@ -807,7 +866,7 @@ void Window::accept_result() {
             if (!IsWindow(hwnd) || busy) return;
         }
     }
-    finish_pending(!was_write || saved, false);
+    finish_pending(!was_write || saved, need_battery);
     if (was_checking_profile) {
         if (auto pending = std::exchange(queued_preview, {});
             pending && !busy && !hidden && (!hwnd || IsWindow(hwnd)) &&
@@ -899,7 +958,8 @@ void Window::change_profile(bool add) {
     }
     if (dirty()) prompt += L" 操作成功后将丢弃当前草稿。";
     prompt += L" 程序会先备份鼠标当前配置。";
-    if (ask(operation, prompt, {{IDYES, add ? L"新增配置" : L"删除配置"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
+    if (ask(operation, prompt, {{IDYES, add ? L"新增配置" : L"删除配置"}, {IDCANCEL, L"取消"}},
+            IDCANCEL, add ? IDYES : 0, add ? 0 : IDYES) != IDYES ||
         !access_issue().empty()) return;
     auto commit = [this, target = *target, source] {
         if (!access_issue().empty()) return;
@@ -913,7 +973,7 @@ void Window::change_profile(bool add) {
     if (!stop_preview(commit)) commit();
 }
 
-/** 先在工作线程验证文件夹中的全部证据，通过后才替换当前路径与验收记录。 */
+/** 先在工作线程验证文件夹中的全部证据，通过后才替换当前路径与验证记录。 */
 void Window::choose_evidence() {
     // 结束实时预览期间可能已返回编辑器，文件夹对话框仍归设置页。
     if (!showing_settings) return;
@@ -925,7 +985,7 @@ void Window::choose_evidence() {
         if (path.empty()) return;
         evidence_import_error.clear();
         importing_evidence = true;
-        status_text(L"正在检查设备快照与验收记录……");
+        status_text(L"正在检查所选文件是否适用于这只鼠标……");
         start([this, path] {
             auto record = backend.load_evidence(path);
             return ImportedEvidence{std::move(record), path, backend.remember_evidence(path)};
@@ -937,7 +997,7 @@ void Window::choose_evidence() {
         }
     } catch (const std::exception& e) {
         modal = false;
-        status_text(L"无法选取验收文件夹。 " + widen(e.what()), Tone::warning);
+        status_text(L"无法选择验证文件夹。 " + widen(e.what()), Tone::warning);
         evidence_import_error = status;
         render();
     }
@@ -1078,8 +1138,10 @@ void Window::close_window() {
 
 /** 配置确认窗口使用显式动作按钮。模态期间仍处理连接变化，但屏蔽主窗口的编辑命令。 */
 int Window::ask(std::wstring_view title_text, std::wstring_view description,
-                const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id) {
-    Confirmation confirmation{*this, DialogAppearance(color), std::wstring(title_text), std::wstring(description), choices, default_id};
+                const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id,
+                int primary_id, int danger_id) {
+    Confirmation confirmation{*this, DialogAppearance(color), std::wstring(title_text), std::wstring(description),
+                              choices, default_id, primary_id, danger_id};
     modal = true;
     const auto result = DialogBoxParamW(instance, L"CONFIRM_DIALOG", hwnd, confirm_proc,
                                         reinterpret_cast<LPARAM>(&confirmation));
@@ -1180,6 +1242,45 @@ void Window::open() {
     else ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     if (restoring) read();
+    check_update(false);
+}
+
+void Window::check_update(bool manual) {
+    const auto now = std::time(nullptr);
+    if (pending_update.valid() || (!manual && !updates.due(now))) return;
+    try {
+        std::packaged_task<ReleaseResult()> task(lookup_release);
+        auto result = task.get_future();
+        // 网络线程只拥有请求和结果。窗口可立即退出，迟到的消息不携带指针或资源。
+        std::thread([task = std::move(task), target = hwnd]() mutable {
+            task();
+            PostMessageW(target, update_done, 0, 0);
+        }).detach();
+        pending_update = std::move(result);
+        updates.last_attempt = now;
+        backend.remember_update_attempt(now);
+        update_message = L"正在检查 GitHub 上的最新版本…";
+    } catch (const std::system_error&) {
+        update_message = L"无法启动更新检查，请重试。";
+    }
+    render();
+}
+
+void Window::finish_update() {
+    if (!pending_update.valid() || pending_update.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        auto result = pending_update.get();
+        update_message = std::move(result.error);
+        if (update_message.empty()) {
+            updates.latest_tag = std::move(result.tag);
+            backend.remember_release(updates.latest_tag);
+            update_available = newer_release(updates.latest_tag);
+            if (!update_available) update_message = L"未发现新版本。";
+        }
+    } catch (const std::exception&) {
+        update_message = L"检查更新失败，请重试。";
+    }
+    render();
 }
 
 namespace {
@@ -1468,30 +1569,77 @@ void Window::draw_tray_item(const DRAWITEMSTRUCT& item) const {
     }
 }
 
+bool Window::near_tray_click(POINT point) const {
+    const UINT active_dpi = tray_dpi ? tray_dpi : dpi;
+    const int pad_x = std::max(GetSystemMetrics(SM_CXDOUBLECLK), MulDiv(16, static_cast<int>(active_dpi), 96));
+    const int pad_y = std::max(GetSystemMetrics(SM_CYDOUBLECLK), MulDiv(16, static_cast<int>(active_dpi), 96));
+    return std::abs(point.x - tray_left_click_point.x) <= pad_x &&
+           std::abs(point.y - tray_left_click_point.y) <= pad_y;
+}
+
+void Window::mark_ignore_tray_left_up() {
+    ignore_tray_left_up = true;
+    ignore_tray_left_up_until = GetTickCount64() + std::max<ULONGLONG>(GetDoubleClickTime(), 500);
+}
+
+bool Window::consume_ignore_tray_left_up() {
+    const bool active = std::exchange(ignore_tray_left_up, false) && GetTickCount64() <= ignore_tray_left_up_until;
+    ignore_tray_left_up_until = 0;
+    return active;
+}
+
+bool Window::handle_tray_menu_message(const MSG& msg) {
+    if (!in_tray_menu || !tray_menu_from_left_click) return false;
+    if (msg.message != WM_LBUTTONDOWN && msg.message != WM_NCLBUTTONDOWN && msg.message != WM_LBUTTONDBLCLK)
+        return false;
+    if (point_in_popup_menu(msg.pt) || !near_tray_click(msg.pt)) return false;
+    // 左键再次落回托盘图标区域时屏蔽随后的 WM_LBUTTONUP，避免菜单关闭后立刻重开。
+    mark_ignore_tray_left_up();
+    if (msg.message == WM_LBUTTONDBLCLK || GetTickCount64() - tray_left_click_tick <= GetDoubleClickTime()) {
+        tray_double_clicked = true;
+        EndMenu();
+        PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
+        return true;
+    }
+    return false;
+}
+
 /** 打开菜单时在同一次设备会话核对配置和电量，再显示菜单。后台空闲时无需轮询。 */
 void Window::tray_menu(POINT point, bool refresh) {
     if (modal || pending_tray_menu) return;
-    if (refresh && (!busy || checking_profile)) {
+    if (refresh) {
         pending_tray_menu = point;
-        if (!fresh || !selected) read();
-        else check_profile(true);
+        if (!busy) {
+            if (!fresh || !selected) read();
+            else check_profile(true);
+        }
         if (busy) return;
         pending_tray_menu.reset();
     }
+    const bool from_left = std::exchange(pending_tray_from_left, false);
+    const auto click_tick = pending_tray_click_tick;
+    const auto click_point = pending_tray_click_point;
     if (point.x == -1 && point.y == -1) GetCursorPos(&point);
     const auto menu = create_tray_menu(point);
     if (!menu) return;
     const std::uint16_t active = fresh && selected ? devices.at(*selected).snapshot.active_sector : 0;
     SetForegroundWindow(hwnd);
     modal = true;
-    const TrayMenuHook menu_hook(tray_theme != nullptr);
+    in_tray_menu = true;
+    tray_menu_from_left_click = from_left;
+    tray_left_click_tick = click_tick;
+    tray_left_click_point = click_point;
+    tray_double_clicked = false;
+    const TrayMenuHook menu_hook(tray_theme != nullptr, from_left ? this : nullptr);
     const auto command = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                                             point.x, point.y, hwnd, nullptr));
+    in_tray_menu = false;
     modal = false;
+    tray_menu_from_left_click = false;
     DestroyMenu(menu);
     clear_tray_menu();
     PostMessageW(hwnd, WM_NULL, 0, 0);
-    if (command == open_item) open();
+    if (std::exchange(tray_double_clicked, false) || command == open_item) open();
     else if (command == exit_item) request_close();
     else if (command >= dpi_first && command < dpi_first + dpi_text.size())
         switch_runtime(active, static_cast<std::uint8_t>(command - dpi_first));
@@ -1555,7 +1703,12 @@ void Window::update_scrollbars() {
  * 仅在主窗口可见且未最小化时定时检查生效槽位，隐藏后由托盘交互触发读取。
  */
 LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
-    if (message_id == open_message) { open(); return 0; }
+    if (message_id == open_message) {
+        pending_tray_menu.reset();
+        pending_tray_from_left = false;
+        open();
+        return 0;
+    }
     if (message_id == taskbar_created) {
         has_tray = false;
         if (!add_tray() && hidden) open();
@@ -1682,7 +1835,8 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
             child == mapping_preview || child == rate_current || child == modifier_label ||
             child == close_label || child == settings_notice || child == evidence_label ||
-            child == evidence_status || child == evidence_directory;
+            child == evidence_status || child == evidence_directory || child == evidence_help ||
+            child == version_label || child == update_status;
         COLORREF text_color = color.text;
         if (state != dpi_states.end()) {
             const auto index = static_cast<std::size_t>(state - dpi_states.begin());
@@ -1694,7 +1848,8 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
             tone == Tone::ok || tone == Tone::clean ? color.ok : color.secondary;
         else if (child == settings_notice) text_color = color.warning;
         else if (child == summary || child == page_hint || child == device_label || child == profile_label ||
-                 child == evidence_status || child == evidence_directory) text_color = color.secondary;
+                 child == evidence_status || child == evidence_directory || child == evidence_help ||
+                 child == update_status) text_color = color.secondary;
         SetTextColor(dc, text_color);
         if (dpi_card_label) {
             const auto card_index = static_cast<unsigned>(
@@ -1730,10 +1885,28 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         input(LOWORD(w), HIWORD(w));
         return 0;
     case work_done: accept_result(); return 0;
+    case update_done: finish_update(); return 0;
     case tray_event: {
-        if (modal) return 0;
         const POINT point{GET_X_LPARAM(w), GET_Y_LPARAM(w)};
-        switch (LOWORD(l)) {
+        const auto notice = LOWORD(l);
+        if (modal) {
+            if (!in_tray_menu) return 0;
+            const auto now = GetTickCount64();
+            const auto click_pt = tray_click_point(point, tray_dpi ? tray_dpi : dpi);
+            if (notice == WM_LBUTTONDBLCLK || notice == NIN_KEYSELECT ||
+                (notice == WM_LBUTTONDOWN && tray_menu_from_left_click &&
+                 now - tray_left_click_tick <= GetDoubleClickTime() && near_tray_click(click_pt))) {
+                show_combo_focus = notice == NIN_KEYSELECT;
+                tray_double_clicked = true;
+                if (notice != NIN_KEYSELECT) mark_ignore_tray_left_up();
+                EndMenu();
+                PostMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            } else if (notice == WM_LBUTTONUP && tray_menu_from_left_click && near_tray_click(click_pt)) {
+                mark_ignore_tray_left_up();
+            }
+            return 0;
+        }
+        switch (notice) {
         case WM_MOUSEMOVE:
         case NIN_POPUPOPEN:
             // 悬停复用串行读取通道，托盘空闲时没有电量轮询。冷启动时首次悬停才发现设备。
@@ -1745,18 +1918,37 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
             break;
         case WM_LBUTTONDOWN:
             ignore_tray_left_up = false;
+            ignore_tray_left_up_until = 0;
+            tray_left_down_tick = GetTickCount64();
+            tray_left_down_point = tray_click_point(point, dpi);
             break;
-        case WM_LBUTTONUP:
-            if (std::exchange(ignore_tray_left_up, false)) break;
-            [[fallthrough]];
+        case WM_LBUTTONUP: {
+            if (consume_ignore_tray_left_up()) break;
+            show_combo_focus = false;
+            const auto now = GetTickCount64();
+            const bool recent_down = tray_left_down_tick != 0 && now - tray_left_down_tick <= GetDoubleClickTime();
+            pending_tray_from_left = true;
+            pending_tray_click_tick = recent_down ? tray_left_down_tick : now;
+            pending_tray_click_point = recent_down ? tray_left_down_point : tray_click_point(point, dpi);
+            tray_menu(point);
+            break;
+        }
         case WM_CONTEXTMENU:
+            show_combo_focus = point.x == -1 && point.y == -1;
+            pending_tray_from_left = false;
             tray_menu(point);
             break;
         case WM_LBUTTONDBLCLK:
-            ignore_tray_left_up = true;
-            [[fallthrough]];
+            show_combo_focus = false;
+            mark_ignore_tray_left_up();
+            pending_tray_from_left = false;
+            pending_tray_menu.reset();
+            open();
+            break;
         case NIN_KEYSELECT:
             // 如果菜单还在等待读回，打开主界面后就不再弹出菜单。
+            show_combo_focus = true;
+            pending_tray_from_left = false;
             pending_tray_menu.reset();
             open();
             break;
@@ -1841,11 +2033,21 @@ int run_editor(HINSTANCE instance, EditorBackend& backend, bool startup) {
         ShowWindow(hwnd, SW_SHOW);
         app.add_tray();
         app.read();
+        app.check_update(false);
     }
     SetEvent(ready.value);
     MSG msg{};
     BOOL next = FALSE;
     while ((next = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        // Tab 显示的系统焦点提示可能一直保留；鼠标点击（含标题栏）时及时切回隐藏状态。
+        const bool keyboard = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
+        const bool pointer = msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN ||
+                             msg.message == WM_MBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN ||
+                             msg.message == WM_NCRBUTTONDOWN || msg.message == WM_NCMBUTTONDOWN;
+        if ((keyboard || pointer) && app.show_combo_focus != keyboard) {
+            app.show_combo_focus = keyboard;
+            if (const auto focused = GetFocus()) InvalidateRect(focused, nullptr, FALSE);
+        }
         const bool tab_key = msg.message == WM_KEYDOWN && msg.wParam == VK_TAB;
         const auto prior_focus = tab_key ? GetFocus() : nullptr;
         if (app.hidden || !IsDialogMessageW(hwnd, &msg)) {

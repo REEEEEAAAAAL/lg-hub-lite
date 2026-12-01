@@ -99,6 +99,8 @@ Download and extract the `lg-hub-lite-*-win64.zip` portable package under Assets
 2. **Enable saving (once per mouse).** If **应用设置** (App settings) in the upper right already shows **已载入，适用于当前鼠标。** (Loaded and matches the current mouse), skip this step; otherwise double-click `prepare-validation.bat` in the portable folder and follow the [guided validation setup](#prepare-a-validation-folder-before-your-first-save).
 3. **Edit and save.** Choose the target profile under **编辑配置** (Profile to edit), adjust settings, and select **保存到鼠标** (Save to mouse). A successful save activates the edited profile and selected DPI stage. If the mouse is in host mode, the app asks for confirmation before switching to onboard mode.
 
+In App settings, select **检查更新** (Check for updates), then **查看新版** (View release) to download an available update. Automatic checks run by default only when you open the main window or settings, at most once every 24 hours. You can turn them off in settings.
+
 ## Device writes and recovery
 
 ### Prepare a validation folder before your first save

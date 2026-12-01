@@ -185,6 +185,36 @@ public:
     }
 
     bool writes_enabled() const override { return live_writes_enabled(); }
+
+    UpdateSettings update_settings() override {
+        UpdateSettings settings;
+        DWORD enabled = 1, bytes = sizeof(enabled);
+        const auto status = RegGetValueW(HKEY_CURRENT_USER, registry_key, L"AutomaticUpdateChecks",
+                                         RRF_RT_REG_DWORD, nullptr, &enabled, &bytes);
+        settings.automatic = status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND ||
+                             (status == ERROR_SUCCESS && enabled != 0);
+        bytes = sizeof(settings.last_attempt);
+        RegGetValueW(HKEY_CURRENT_USER, registry_key, L"LastUpdateAttempt", RRF_RT_REG_QWORD | RRF_ZEROONFAILURE,
+                     nullptr, &settings.last_attempt, &bytes);
+        wchar_t tag[64]{};
+        bytes = sizeof(tag);
+        if (RegGetValueW(HKEY_CURRENT_USER, registry_key, L"LatestReleaseTag", RRF_RT_REG_SZ,
+                         nullptr, tag, &bytes) == ERROR_SUCCESS) settings.latest_tag = tag;
+        return settings;
+    }
+    bool set_automatic_updates(bool enabled) override {
+        const DWORD value = enabled;
+        return RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"AutomaticUpdateChecks",
+                               REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
+    }
+    // 缓存仅用于跨启动限频和保留新版提示；当前会话始终使用内存中的检查结果。
+    void remember_update_attempt(std::int64_t timestamp) override {
+        RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"LastUpdateAttempt", REG_QWORD, &timestamp, sizeof(timestamp));
+    }
+    void remember_release(const std::wstring& tag) override {
+        const auto bytes = static_cast<DWORD>((tag.size() + 1) * sizeof(wchar_t));
+        RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"LatestReleaseTag", REG_SZ, tag.c_str(), bytes);
+    }
 };
 }
 

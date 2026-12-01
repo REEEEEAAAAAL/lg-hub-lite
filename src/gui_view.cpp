@@ -3,6 +3,7 @@
 #include <cmath>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 namespace lgh::gui {
@@ -25,6 +26,7 @@ constexpr int status_top_gap = 8, status_action_gap = 6;
 constexpr int settings_top = 92, startup_top = settings_top + 142;
 constexpr int settings_notice_top = startup_top + row + gap, settings_notice_height = 22;
 constexpr int evidence_status_height = 38, evidence_directory_height = 22;
+constexpr int evidence_help_height = 38;
 constexpr int dpi_card_gap = 12, dpi_card_padding = 6, dpi_label_height = 18, dpi_label_gap = 5;
 constexpr int rate_tile_height = 64;
 // 下拉框的顺序独立于注册表中用于兼容旧版本的数值。
@@ -63,10 +65,11 @@ struct ViewLayout {
         bottom = std::max(Window::min_client_height, MulDiv(client.bottom, 96, static_cast<int>(app.dpi)));
         const bool settings_warning = !app.startup_enabled || !app.settings_error.empty();
         evidence_y = (settings_warning ? settings_notice_top + settings_notice_height : startup_top + row) + 16;
-        evidence_status_y = evidence_y + row + gap + (app.evidence_path.empty() ? 0 : evidence_directory_height);
+        evidence_status_y = evidence_y + row + gap + evidence_help_height + (app.evidence_path.empty() ? 0 : evidence_directory_height);
     }
 
     int inner_left() const { return left + inset; }
+    int updates_y() const { return evidence_status_y + evidence_status_height + gap; }
     int inner_width() const { return right - left - 2 * inset; }
     int actions_y() const { return bottom - row - 12; }
     int status_y() const { return actions_y() - status_action_gap - status_height; }
@@ -360,6 +363,119 @@ void relief(HDC dc, RECT box, int radius, COLORREF face, COLORREF border,
     SelectObject(dc, pen);
 }
 
+/**
+ * 按当前按钮前景色和 DPI 尺寸以 4 倍超采样栅格化 GitHub 标志轮廓，
+ * 避免小尺寸图标的斜边和曲线出现锯齿，同时保留原生按钮文字供辅助技术和提示框使用。
+ */
+void paint_github_icon(HDC dc, RECT rect, COLORREF foreground, int target_size) {
+    const int icon_size = std::min({target_size, static_cast<int>(rect.right - rect.left),
+                                    static_cast<int>(rect.bottom - rect.top)});
+    if (icon_size <= 0) return;
+    constexpr int oversample = 4;
+    const int super_size = icon_size * oversample;
+    struct DibSurface {
+        HDC dc = nullptr;
+        HBITMAP bitmap = nullptr;
+        HGDIOBJ previous = nullptr;
+        std::uint32_t* bits = nullptr;
+        DibSurface(HDC ref_dc, int size) {
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(info.bmiHeader);
+            info.bmiHeader.biWidth = size;
+            info.bmiHeader.biHeight = -size;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            dc = CreateCompatibleDC(ref_dc);
+            void* raw = nullptr;
+            bitmap = dc ? CreateDIBSection(ref_dc, &info, DIB_RGB_COLORS, &raw, nullptr, 0) : nullptr;
+            if (dc && bitmap && raw) {
+                bits = static_cast<std::uint32_t*>(raw);
+                previous = SelectObject(dc, bitmap);
+            }
+        }
+        DibSurface(const DibSurface&) = delete;
+        DibSurface& operator=(const DibSurface&) = delete;
+        ~DibSurface() {
+            if (dc && previous) SelectObject(dc, previous);
+            if (bitmap) DeleteObject(bitmap);
+            if (dc) DeleteDC(dc);
+        }
+    };
+    DibSurface super(dc, super_size), out(dc, icon_size);
+    if (!super.bits || !out.bits) return;
+    std::fill_n(super.bits, static_cast<std::size_t>(super_size) * static_cast<std::size_t>(super_size), 0u);
+    auto pt = [&](double x, double y) -> POINT {
+        return {static_cast<LONG>(std::lround(x * super_size / 24.0)),
+                static_cast<LONG>(std::lround(y * super_size / 24.0))};
+    };
+    // 24×24 标准 GitHub Invertocat 轮廓（25 段三次贝塞尔闭合路径）。
+    const std::array<POINT, 75> curves{{
+        pt(5.923, 1.0),    pt(1.0, 5.923),    pt(1.0, 12.0),
+        pt(1.0, 16.867),   pt(4.149, 20.979), pt(8.521, 22.436),
+        pt(9.071, 22.537), pt(9.271, 22.198), pt(9.271, 21.906),
+        pt(9.271, 21.644), pt(9.256, 20.775), pt(9.256, 19.854),
+        pt(6.494, 20.363), pt(5.777, 19.180), pt(5.557, 18.562),
+        pt(5.433, 18.245), pt(4.897, 17.269), pt(4.430, 17.008),
+        pt(4.045, 16.801), pt(3.494, 16.293), pt(4.416, 16.279),
+        pt(5.282, 16.265), pt(5.901, 17.076), pt(6.107, 17.407),
+        pt(7.097, 19.070), pt(8.678, 18.603), pt(9.311, 18.314),
+        pt(9.407, 17.599), pt(9.696, 17.118), pt(10.012, 16.843),
+        pt(7.564, 16.568), pt(5.007, 15.619), pt(5.007, 11.411),
+        pt(5.007, 10.215), pt(5.433, 9.225),  pt(6.135, 8.455),
+        pt(6.024, 8.180),  pt(5.639, 7.053),  pt(6.245, 5.540),
+        pt(6.245, 5.540),  pt(7.166, 5.252),  pt(9.269, 6.668),
+        pt(10.149, 6.421), pt(11.084, 6.297), pt(12.019, 6.297),
+        pt(12.955, 6.297), pt(13.890, 6.421), pt(14.769, 6.668),
+        pt(16.873, 5.238), pt(17.794, 5.540), pt(17.794, 5.540),
+        pt(18.399, 7.053), pt(18.015, 8.180), pt(17.905, 8.455),
+        pt(18.606, 9.225), pt(19.032, 10.202),pt(19.032, 11.411),
+        pt(19.032, 15.633),pt(16.461, 16.568),pt(14.013, 16.843),
+        pt(14.412, 17.187),pt(14.756, 17.847),pt(14.756, 18.878),
+        pt(14.756, 20.349),pt(14.742, 21.532),pt(14.742, 21.903),
+        pt(14.742, 22.192),pt(14.948, 22.545),pt(15.498, 22.436),
+        pt(19.851, 20.979),pt(23.0, 16.867),  pt(23.0, 12.0),
+        pt(23.0, 5.923),   pt(18.077, 1.0),   pt(12.0, 1.0),
+    }};
+    const auto old_pen = SelectObject(super.dc, GetStockObject(NULL_PEN));
+    const auto old_brush = SelectObject(super.dc, GetStockObject(DC_BRUSH));
+    SetPolyFillMode(super.dc, WINDING);
+    SetDCBrushColor(super.dc, RGB(255, 255, 255));
+    const auto start = pt(12.0, 1.0);
+    BeginPath(super.dc);
+    MoveToEx(super.dc, start.x, start.y, nullptr);
+    PolyBezierTo(super.dc, curves.data(), static_cast<DWORD>(curves.size()));
+    CloseFigure(super.dc);
+    EndPath(super.dc);
+    FillPath(super.dc);
+    SelectObject(super.dc, old_brush);
+    SelectObject(super.dc, old_pen);
+    GdiFlush();
+
+    const unsigned fg_r = GetRValue(foreground), fg_g = GetGValue(foreground), fg_b = GetBValue(foreground);
+    for (int y = 0; y < icon_size; ++y) {
+        for (int x = 0; x < icon_size; ++x) {
+            unsigned sum = 0;
+            for (int sy = 0; sy < oversample; ++sy) {
+                const auto* row_bits = super.bits +
+                    static_cast<std::size_t>(y * oversample + sy) * static_cast<std::size_t>(super_size) +
+                    static_cast<std::size_t>(x * oversample);
+                for (int sx = 0; sx < oversample; ++sx) sum += row_bits[sx] & 0xffu;
+            }
+            const auto alpha = static_cast<std::uint32_t>((sum + 8u) / 16u);
+            const auto r = static_cast<std::uint32_t>((fg_r * alpha + 127u) / 255u);
+            const auto g = static_cast<std::uint32_t>((fg_g * alpha + 127u) / 255u);
+            const auto b = static_cast<std::uint32_t>((fg_b * alpha + 127u) / 255u);
+            out.bits[static_cast<std::size_t>(y) * static_cast<std::size_t>(icon_size) +
+                     static_cast<std::size_t>(x)] = (alpha << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+    const int left = (rect.left + rect.right - icon_size) / 2;
+    const int top = (rect.top + rect.bottom - icon_size) / 2;
+    AlphaBlend(dc, left, top, icon_size, icon_size, out.dc, 0, 0, icon_size, icon_size,
+               {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+}
+
 /** 仅在指针进入或离开时刷新状态。按钮按下、原生焦点及组合框交互仍由 Win32 管理。 */
 void track_hover(Window& app, HWND hwnd, UINT message) {
     if (message == WM_MOUSEMOVE && app.hovered != hwnd && IsWindowEnabled(hwnd)) {
@@ -482,13 +598,11 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
         const bool enabled = IsWindowEnabled(hwnd) != FALSE;
         const int selected = selection(hwnd);
         const bool read_only = !enabled && selected >= 0;
-        const bool focused = enabled && (GetFocus() == hwnd || SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0));
         const auto& color = app.color;
         const auto surface = in_panel ? (app.shows_dpi_page() ? color.dpi_panel : color.panel) : color.bg;
         const auto face = read_only ? color.read_only : !enabled ? surface : app.hovered == hwnd ? color.hover : color.field;
         fill(dc, rect, surface);
-        relief(dc, rect, app.scale(control_radius), face,
-               focused ? color.accent : enabled ? color.border : color.divider, color, true);
+        relief(dc, rect, app.scale(control_radius), face, enabled ? color.border : color.divider, color, true);
         DRAWITEMSTRUCT item{};
         item.CtlType = ODT_COMBOBOX;
         item.CtlID = id;
@@ -502,20 +616,23 @@ LRESULT CALLBACK combo_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PT
         if (enabled || id == device_id) {
             const auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
             const int x = rect.right - app.scale(14), y = rect.bottom / 2;
-            const auto chevron = focused ? color.accent : enabled ? color.secondary : color.disabled;
+            const auto chevron = enabled ? color.secondary : color.disabled;
             line(dc, x - app.scale(4), y - app.scale(2), x, y + app.scale(2), chevron);
             line(dc, x, y + app.scale(2), x + app.scale(5), y - app.scale(3), chevron);
             SelectObject(dc, old_pen);
         }
-        if (focused) {
-            InflateRect(&rect, -app.scale(2), -app.scale(2));
-            DrawFocusRect(dc, &rect);
+        if (app.show_combo_focus && GetFocus() == hwnd &&
+            !(SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+            auto cue = item.rcItem;
+            InflateRect(&cue, -app.scale(5), -app.scale(4));
+            DrawFocusRect(dc, &cue);
         }
         EndPaint(hwnd, &paint);
         return 0;
     }
     const auto result = DefSubclassProc(hwnd, message, w, l);
-    if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE || message == CB_SHOWDROPDOWN)
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE ||
+        message == WM_UPDATEUISTATE || message == CB_SHOWDROPDOWN)
         InvalidateRect(hwnd, nullptr, FALSE);
     return result;
 }
@@ -717,16 +834,18 @@ void Window::create_view() {
     const auto settings_button = button(settings_id, L"应用设置");
     const auto tooltip = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
                                          0, 0, 0, 0, hwnd, nullptr, instance, nullptr);
-    if (tooltip) {
-        static wchar_t tooltip_text[] = L"应用设置";
+    auto add_tip = [&](HWND target, wchar_t* tip_text) {
+        if (!tooltip) return;
         TOOLINFOW tool{};
         tool.cbSize = sizeof(tool);
         tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         tool.hwnd = hwnd;
-        tool.uId = reinterpret_cast<UINT_PTR>(settings_button);
-        tool.lpszText = tooltip_text;
+        tool.uId = reinterpret_cast<UINT_PTR>(target);
+        tool.lpszText = tip_text;
         SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
-    }
+    };
+    static wchar_t settings_tip[] = L"应用设置";
+    add_tip(settings_button, settings_tip);
     device_label = label(L"设备连接");
     dropdown(device_id);
     profile_label = label(L"编辑配置");
@@ -786,10 +905,19 @@ void Window::create_view() {
     const auto startup = make(L"BUTTON", L"登录 Windows 时自动启动", WS_TABSTOP | BS_AUTOCHECKBOX, startup_id);
     style_checkbox(startup, color);
     settings_notice = label(L"");
-    evidence_label = make(L"STATIC", L"本机验收记录", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
-    button(evidence_id, L"选取验收文件夹");
+    evidence_label = make(L"STATIC", L"保存和恢复鼠标配置", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
+    button(evidence_id, L"选择验证文件夹");
+    evidence_help = label(L"只看鼠标配置可跳过。如需保存或恢复，可双击目录中的 prepare-validation.bat 按引导生成两份快照（.lghsnap）和 validation.txt，再选择所在文件夹。");
     evidence_status = label(L"");
     evidence_directory = make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS | SS_NOPREFIX);
+    version_label = make(L"STATIC", (std::wstring(L"当前版本  v") + application_version).c_str(), SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX);
+    button(check_update_id, L"检查更新");
+    button(release_id, L"查看新版");
+    static wchar_t repository_tip[] = L"GitHub 仓库";
+    add_tip(button(repository_id, L"GitHub 仓库"), repository_tip);
+    update_status = label(L"");
+    style_checkbox(make(L"BUTTON", L"打开主界面时自动检查更新（每天最多一次）",
+                        WS_TABSTOP | BS_AUTOCHECKBOX, auto_update_id), color);
     // 所有可交互控件创建后，再将画布移到底层。背景不能拦截 EDIT 或实物图标注的鼠标命中。
     for (const auto field : dpi_fields)
         SetWindowPos(field, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -814,7 +942,7 @@ void Window::set_fonts() {
         auto font = child == title ? large : child == page_title ? heading :
             child == device_label || child == profile_label || child == message ||
             child == mapping_current || child == mapping_preview || child == settings_notice ||
-            child == evidence_status || child == evidence_directory ||
+            child == evidence_status || child == evidence_directory || child == evidence_help || child == update_status ||
             std::find(dpi_labels.begin(), dpi_labels.end(), child) != dpi_labels.end() ||
             std::find(dpi_states.begin(), dpi_states.end(), child) != dpi_states.end() ? small : normal;
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -877,8 +1005,20 @@ void Window::layout_view() {
     constexpr int evidence_button_width = 154;
     position(evidence_label, inner, view.evidence_y, content_width - evidence_button_width - gap, row);
     move(evidence_id, view.right - inset - evidence_button_width, view.evidence_y, evidence_button_width);
-    position(evidence_directory, inner, view.evidence_y + row + gap, content_width, evidence_directory_height);
+    position(evidence_help, inner, view.evidence_y + row + gap, content_width, evidence_help_height);
+    position(evidence_directory, inner, view.evidence_y + row + gap + evidence_help_height, content_width, evidence_directory_height);
     position(evidence_status, inner, view.evidence_status_y, content_width, evidence_status_height);
+    const int updates_y = view.updates_y(), right = inner + content_width;
+    constexpr int update_button_width = 96, repo_button_width = row;
+    const int release_x = right - repo_button_width - gap - update_button_width;
+    const int check_x = right - repo_button_width - (update_available ? 2 : 1) * (gap + update_button_width);
+    const int full_actions_width = repo_button_width + 2 * (gap + update_button_width);
+    position(version_label, inner, updates_y, content_width - full_actions_width - 10, row);
+    move(check_update_id, check_x, updates_y, update_button_width);
+    move(release_id, release_x, updates_y, update_button_width);
+    move(repository_id, right - repo_button_width, updates_y, repo_button_width);
+    position(update_status, inner, updates_y + row + gap, content_width, 22);
+    move(auto_update_id, inner, updates_y + row + gap + 22, content_width);
     position(page_hint, inner, panel_top + 44, content_width, 22);
 
     const int extra = view.bottom - min_client_height;
@@ -1011,7 +1151,7 @@ void Window::paint_background(HDC dc) const {
     const ViewLayout view(*this);
     const int width = view.right - view.left;
     const int top = showing_settings ? settings_top : panel_top;
-    const int settings_bottom = view.evidence_status_y + evidence_status_height + gap;
+    const int settings_bottom = view.updates_y() + 2 * row + 22 + 3 * gap;
     int bottom = showing_settings ? settings_bottom : view.panel_bottom();
     if (!showing_settings && !draft) bottom = content_top + gap;
     else if (!showing_settings && page == Page::rate)
@@ -1026,7 +1166,7 @@ void Window::paint_background(HDC dc) const {
     relief(dc, panel, scale(surface_radius), shows_dpi_page() ? color.dpi_panel : color.panel, color.divider, color);
     fill(dc, view.pixels(*this, view.left, header_divider, width, 1), color.divider);
     if (showing_settings) {
-        for (const auto y : {settings_top + 61, startup_top - 14, view.evidence_y - 8})
+        for (const auto y : {settings_top + 61, startup_top - 14, view.evidence_y - 8, view.updates_y() - 8})
             fill(dc, view.pixels(*this, view.inner_left(), y, view.inner_width(), 1), color.divider);
     } else {
         fill(dc, view.pixels(*this, view.left, view.footer(), width, 1), color.divider);
@@ -1124,7 +1264,7 @@ void Window::render_status() {
 }
 
 /**
- * 运行读数来自最新有效快照，编辑控件显示草稿，动作列表以验收证据和设备能力为界。
+ * 运行读数来自最新有效快照，编辑控件显示草稿，动作列表以验证记录和设备能力为界。
  * 更新原生控件也可能触发编辑通知，rendering 在刷新期间阻断这些通知进入草稿。
  */
 void Window::render() {
@@ -1182,15 +1322,24 @@ void Window::render() {
     for (int id : {profile_id, activate_id, dpi_tab, mapping_tab, rate_tab,
                    reload_id, discard_id, restore_id, save_id})
         show(id, editor);
-    for (int id : {settings_back_id, close_action_id, startup_id, evidence_id}) show(id, showing_settings);
-    for (const auto child : {close_label, evidence_label, evidence_status}) visibility(child, showing_settings);
+    for (int id : {settings_back_id, close_action_id, startup_id, evidence_id, check_update_id, repository_id, auto_update_id})
+        show(id, showing_settings);
+    for (const auto child : {close_label, evidence_label, evidence_help, evidence_status, version_label, update_status})
+        visibility(child, showing_settings);
+    put(control(settings_id), update_available ? L"应用设置（有新版）" : L"应用设置");
     for (const auto& [child, visible] : {std::pair{evidence_directory, !evidence_path.empty()},
+                                        std::pair{control(release_id), update_available},
                                         std::pair{settings_notice, !startup_enabled || !settings_error.empty()}}) {
         const bool show_in_settings = showing_settings && visible;
         relayout |= show_in_settings != ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0);
         visibility(child, show_in_settings);
     }
     if (showing_settings) {
+        enable(check_update_id, !pending_update.valid());
+        SendMessageW(control(auto_update_id), BM_SETCHECK, updates.automatic ? BST_CHECKED : BST_UNCHECKED, 0);
+        put(update_status, !update_message.empty() ? update_message : update_available ?
+            L"发现新版本 " + updates.latest_tag + L"，可前往发布页下载。" :
+            updates.latest_tag.empty() ? L"从 GitHub 检查新版。" : L"上次查到的发布版本为 " + updates.latest_tag + L"。");
         const auto choice = std::find(close_actions.begin(), close_actions.end(), close_action);
         SendMessageW(control(close_action_id), CB_SETCURSEL, static_cast<WPARAM>(choice - close_actions.begin()), 0);
         SendMessageW(control(startup_id), BM_SETCHECK, startup_enabled.value_or(false) ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1200,13 +1349,13 @@ void Window::render() {
         put(evidence_directory, evidence_path.wstring());
         const auto evidence_info = [&]() -> std::wstring {
             if (!backend.writes_enabled()) return L"此构建为只读模式。";
-            if (importing_evidence) return L"正在检查设备快照与验收记录……";
+            if (importing_evidence) return L"正在检查所选文件是否适用于这只鼠标……";
             if (!evidence_import_error.empty()) return evidence_import_error;
             if (!evidence_note.empty()) return evidence_note;
-            if (!evidence) return L"尚未载入。保存和恢复配置需要本机验收记录。";
-            if (!base) return L"已载入。连接鼠标后可核对验收记录。";
+            if (!evidence) return L"尚未载入验证文件。";
+            if (!base) return L"已载入。连接鼠标后将检查文件是否适用。";
             return evidence_matches() ? L"已载入，适用于当前鼠标。" :
-                L"验收记录与当前设备、固件或配置格式不匹配。";
+                L"文件与当前鼠标、固件或配置格式不匹配。";
         };
         put(evidence_status, evidence_info());
     }
@@ -1223,7 +1372,7 @@ void Window::render() {
     enable(device_id, !working && !device_names.empty());
     enable(profile_id, !working && profile_names.size() > 1 && matches_latest());
     enable(evidence_id, !working && backend.writes_enabled());
-    put(control(evidence_id), evidence_path.empty() ? L"选取验收文件夹" : L"更换验收文件夹");
+    put(control(evidence_id), evidence_path.empty() ? L"选择验证文件夹" : L"更换验证文件夹");
     put(control(activate_id), draft && draft->activate_profile ? L"取消配置切换" : L"设为生效配置");
     enable(activate_id, editable && (base->snapshot.mode != 1 || sector != base->snapshot.active_sector));
 
@@ -1398,7 +1547,10 @@ void Window::input(int id, int notification) {
     if ((id == settings_id || id == settings_back_id) && notification == BN_CLICKED) {
         showing_settings = id == settings_id && !showing_settings;
         settings_error.clear();
-        if (showing_settings) startup_enabled = backend.startup_enabled();
+        if (showing_settings) {
+            startup_enabled = backend.startup_enabled();
+            check_update(false);
+        }
         render();
         layout_view();
         const auto next = control(showing_settings ? close_action_id : settings_id);
@@ -1407,7 +1559,24 @@ void Window::input(int id, int notification) {
         return;
     }
     if (showing_settings) {
-        if (id == evidence_id && notification == BN_CLICKED) {
+        if (id == check_update_id && notification == BN_CLICKED) {
+            check_update(true);
+        } else if ((id == repository_id || (id == release_id && update_available)) && notification == BN_CLICKED) {
+            auto url = std::wstring(repository_url);
+            if (id == release_id) url += L"/releases/tag/" + updates.latest_tag;
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+                update_message = L"无法打开浏览器，请访问 github.com/REEEEEAAAAAL/lg-hub-lite。";
+                render();
+            }
+        } else if (id == auto_update_id && notification == BN_CLICKED) {
+            const bool enabled = SendMessageW(control(id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (backend.set_automatic_updates(enabled)) {
+                settings_error.clear();
+                updates.automatic = enabled;
+                if (enabled) check_update(false);
+            } else settings_error = L"无法保存自动检查更新设置，请重试。";
+            render();
+        } else if (id == evidence_id && notification == BN_CLICKED) {
             choose_evidence();
         } else if (id == close_action_id && notification == CBN_SELENDOK) {
             const auto selected_action = selection(control(id));
@@ -1570,14 +1739,15 @@ COLORREF Window::dpi_card_border(unsigned index) const {
 }
 
 /** 统一绘制选中、禁用和焦点状态，同时保留原生按钮与列表的交互。 */
-void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool emphasis) const {
+void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, ButtonRole role) const {
     const auto dc = item.hDC;
     auto rect = item.rcItem;
     const auto id = static_cast<int>(item.CtlID);
     const bool disabled = (item.itemState & ODS_DISABLED) != 0 || !IsWindowEnabled(item.hwndItem);
     const bool button = item.CtlType == ODT_BUTTON;
     const bool save = button && id == save_id;
-    const bool primary = (save || emphasis) && !disabled;
+    const bool primary = (save || role == ButtonRole::primary) && !disabled;
+    const bool danger = button && role == ButtonRole::danger && !disabled && !palette.high_contrast;
     const bool secondary_action = button && (id == reload_id || id == discard_id || id == restore_id);
     const bool view_switch = button && (id == top_view_id || id == side_view_id);
     const bool tab = button && id >= dpi_tab && id <= rate_tab;
@@ -1638,6 +1808,10 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         SetDCBrushColor(dc, face);
         const auto hole = scale(4);
         Ellipse(dc, x - hole, y - hole, x + hole, y + hole);
+        if (update_available) {
+            SetDCBrushColor(dc, palette.accent);
+            Ellipse(dc, rect.right - scale(10), scale(3), rect.right - scale(3), scale(10));
+        }
         SelectObject(dc, brush);
         SelectObject(dc, pen);
     } else if (view_switch || tab) {
@@ -1652,22 +1826,28 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
                      hot ? palette.text : palette.secondary;
     } else if (button) {
         fill(dc, rect, surface);
+        constexpr COLORREF danger_accent = RGB(232, 114, 120);
         const auto secondary_border = palette.high_contrast ? palette.border : mix(palette.divider, palette.border, 65);
         const auto primary_face = palette.high_contrast ? palette.accent :
             pressed ? mix(palette.accent, palette.on_accent, 17) : hot ? mix(palette.accent, palette.text, 15) : palette.accent;
+        const auto danger_face = pressed ? mix(palette.pressed, danger_accent, 20) :
+            hot ? mix(surface, danger_accent, 20) : mix(surface, danger_accent, 7);
+        const auto danger_border = pressed || hot ? danger_accent : mix(palette.divider, danger_accent, 52);
         const auto face = primary ? primary_face : (selected_item && !disabled && palette.high_contrast) ? palette.accent :
-            disabled ? surface :
+            disabled ? surface : danger ? danger_face :
             pressed ? palette.pressed : selected_item && hot ? mix(palette.accent_bg, palette.accent, 8) :
             selected_item ? palette.accent_bg : hot ? palette.hover : secondary_action ? surface : palette.raised;
         const auto border = disabled ? (palette.high_contrast ? palette.disabled : palette.divider) :
             primary && pressed ? palette.on_accent :
             primary && hot ? palette.text : primary || selected_item || focused || (hot && palette.high_contrast) ? palette.accent :
+            danger ? danger_border :
             hot ? palette.secondary : secondary_action ? secondary_border : diagram_label ? palette.divider : palette.border;
-        if (disabled || diagram_label || secondary_action)
+        if (disabled || diagram_label || secondary_action || danger)
             rounded(dc, rect, scale(control_radius), face, border);
         else relief(dc, rect, scale(control_radius), face, border, palette, pressed);
         if (primary || (selected_item && !disabled && palette.high_contrast)) foreground = palette.on_accent;
         else if (selected_item && !disabled) foreground = palette.accent;
+        else if (danger) foreground = hot || focused ? palette.text : RGB(245, 162, 166);
         if (!disabled && secondary_action) foreground = hot || focused ? palette.text : palette.secondary;
     } else if (!closed_combo) {
         fill(dc, rect, selected_item ? palette.accent : palette.field);
@@ -1676,7 +1856,7 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
 
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, foreground);
-    const auto font = rate ? heading_font : save || emphasis || (tab && selected_item) ? strong_font :
+    const auto font = rate ? heading_font : save || role == ButtonRole::primary || (tab && selected_item) ? strong_font :
         view_switch || (id >= modifier_first && id < modifier_first + 8) ? small_font : normal_font;
     const auto old_font = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
     auto text_rect = rect;
@@ -1696,6 +1876,8 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, bool 
         if (selected_item)
             fill(dc, {rect.left + scale(12), rect.bottom - scale(3), rect.right - scale(12), rect.bottom - scale(1)},
                  disabled && palette.high_contrast ? palette.text : palette.accent);
+    } else if (id == repository_id) {
+        paint_github_icon(dc, rect, foreground, scale(24));
     } else if (!gear)
         DrawTextW(dc, label.c_str(), -1, &text_rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX |
                   (button ? DT_CENTER : DT_LEFT));

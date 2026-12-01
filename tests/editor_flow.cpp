@@ -67,6 +67,15 @@ struct Backend final : EditorBackend {
     std::optional<BatteryStatus> charge;
     CloseAction saved_close = CloseAction::ask;
     std::optional<bool> saved_startup = false;
+    UpdateSettings saved_updates{false, 0, {}};
+    UpdateSettings update_settings() override { return saved_updates; }
+    bool set_automatic_updates(bool enabled) override {
+        if (fail_settings_write) return false;
+        saved_updates.automatic = enabled;
+        return true;
+    }
+    void remember_update_attempt(std::int64_t timestamp) override { saved_updates.last_attempt = timestamp; }
+    void remember_release(const std::wstring& tag) override { saved_updates.latest_tag = tag; }
     Scan scan() override {
         ++full_reads;
         auto current = saved;
@@ -407,6 +416,7 @@ void check_profile_sync_during_preview() {
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
     switch (message) {
     case WM_COMMAND:
+    case update_done:
     case WM_CLOSE:
     case WM_MEASUREITEM:
     case WM_DRAWITEM:
@@ -425,7 +435,7 @@ LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPAR
 void check_native_controls() {
     Backend backend;
     const auto instance = GetModuleHandleW(nullptr);
-    Window app(instance, backend);
+    Window app(instance, backend, [] { return ReleaseResult{L"v1000.0.0", {}}; });
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&common);
     app.hwnd = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 1048, 763,
@@ -707,7 +717,7 @@ void check_native_controls() {
     app.render();
     const auto restore = app.control(restore_id);
     check(!shown(evidence_button) && !IsWindowEnabled(save) && !IsWindowEnabled(restore) &&
-          caption(app.message).find(L"右上角「应用设置」选取验收文件夹") != std::wstring::npos,
+          caption(app.message).find(L"右上角「应用设置」选择验证文件夹") != std::wstring::npos,
           "A missing record should block both writes and direct the editor to settings");
     resize(630, 490, 120);
     SendMessageW(gear, BM_CLICK, 0, 0);
@@ -723,6 +733,91 @@ void check_native_controls() {
     check(fully_visible(evidence_button), "The evidence picker cannot be reached in a narrow viewport");
     resize(Window::min_client_width, Window::min_client_height, 144);
     check(!scrollbars() && fully_visible(evidence_button), "The compact settings page clips the evidence picker");
+    const auto check_updates = app.control(check_update_id), automatic = app.control(auto_update_id);
+    RECT help_area{};
+    GetClientRect(app.evidence_help, &help_area);
+    auto help_text_bounds = help_area;
+    const auto help_dc = GetDC(app.evidence_help);
+    const auto old_font = SelectObject(help_dc, app.small_font);
+    DrawTextW(help_dc, caption(app.evidence_help).c_str(), -1, &help_text_bounds,
+              DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(help_dc, old_font);
+    ReleaseDC(app.evidence_help, help_dc);
+    check(help_text_bounds.bottom <= help_area.bottom, "Folder instructions are clipped at minimum width");
+    const auto repo = app.control(repository_id);
+    const auto repo_rect = bounds(repo);
+    check(fully_visible(automatic) && shown(check_updates) && shown(repo) &&
+          caption(repo) == L"GitHub 仓库" &&
+          std::abs((repo_rect.right - repo_rect.left) - (repo_rect.bottom - repo_rect.top)) <= 1 &&
+          repo_rect.top == bounds(check_updates).top && repo_rect.bottom == bounds(check_updates).bottom &&
+          !shown(app.control(release_id)) && !app.pending_update.valid() &&
+          caption(app.evidence_help).find(L"validation.txt") != std::wstring::npos,
+          "Compact settings should explain the required files and expose manual checks with auto-checks off");
+    {
+        const int w = repo_rect.right - repo_rect.left, h = repo_rect.bottom - repo_rect.top;
+        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* raw = nullptr;
+        HBITMAP bmp = mdc ? CreateDIBSection(sdc, &info, DIB_RGB_COLORS, &raw, nullptr, 0) : nullptr;
+        check(mdc && bmp && raw, "Cannot create repository icon fixture");
+        const auto old = SelectObject(mdc, bmp);
+        DRAWITEMSTRUCT dis{};
+        dis.CtlType = ODT_BUTTON;
+        dis.CtlID = repository_id;
+        dis.hwndItem = repo;
+        dis.hDC = mdc;
+        dis.rcItem = {0, 0, w, h};
+        app.draw_item(dis, app.color);
+        GdiFlush();
+        bool saw_icon = false, saw_face = false;
+        const auto* px = static_cast<const std::uint32_t*>(raw);
+        for (int i = 0; i < w * h; ++i) {
+            const COLORREF c = RGB((px[i] >> 16) & 0xff, (px[i] >> 8) & 0xff, px[i] & 0xff);
+            if (c == app.color.text) saw_icon = true;
+            if (c == app.color.raised) saw_face = true;
+        }
+        SelectObject(mdc, old);
+        DeleteObject(bmp);
+        DeleteDC(mdc);
+        ReleaseDC(nullptr, sdc);
+        check(saw_icon && saw_face, "Repository icon button should draw the GitHub mark over the button surface");
+    }
+    const auto finish_check = [&] {
+        check(app.pending_update.valid() && !IsWindowEnabled(check_updates), "A request should disable repeat clicks");
+        app.pending_update.wait();
+        MSG msg{};
+        check(GetMessageW(&msg, app.hwnd, update_done, update_done) > 0, "Missing update completion");
+        DispatchMessageW(&msg);
+    };
+    SendMessageW(check_updates, BM_CLICK, 0, 0);
+    finish_check();
+    check(backend.saved_updates.latest_tag == L"v1000.0.0" && fully_visible(app.control(release_id)) &&
+          bounds(check_updates).right < bounds(app.control(release_id)).left &&
+          bounds(app.control(release_id)).right < bounds(app.control(repository_id)).left &&
+          caption(app.update_status).find(L"v1000.0.0") != std::wstring::npos && app.dirty(),
+          "Manual checks should expose a newer release without affecting the draft");
+    SendMessageW(automatic, BM_CLICK, 0, 0);
+    check(backend.saved_updates.automatic && !app.pending_update.valid(), "Recent manual check should suppress auto-check");
+    app.updates.last_attempt = 0;
+    app.lookup_release = [] { return ReleaseResult{{}, L"无法连接 GitHub"}; };
+    app.check_update(false);
+    finish_check();
+    check(IsWindowEnabled(check_updates) && shown(app.control(release_id)) &&
+          caption(app.update_status).find(L"无法连接") != std::wstring::npos &&
+          !backend.saved_updates.due(backend.saved_updates.last_attempt + 86399) &&
+          backend.saved_updates.due(backend.saved_updates.last_attempt + 86400),
+          "Offline checks should preserve the release link, allow manual retry and limit automatic traffic");
+    app.lookup_release = [] { return ReleaseResult{std::wstring(L"v") + application_version, {}}; };
+    SendMessageW(check_updates, BM_CLICK, 0, 0);
+    finish_check();
+    check(!shown(app.control(release_id)) && caption(app.update_status) == L"未发现新版本。",
+          "A successful retry should compare against the build version and clear an obsolete update");
 
     const std::filesystem::path evidence_path{L"fixture\\verified mouse"};
     complete(app, ImportedEvidence{proof(other), evidence_path, true});
@@ -738,7 +833,7 @@ void check_native_controls() {
           "The settings page should report failed imports and preserve the previous directory");
     app.importing_evidence = true;
     complete(app, ImportedEvidence{proof(sample()), evidence_path, true});
-    check(shown(evidence_button) && caption(evidence_button) == L"更换验收文件夹" &&
+    check(shown(evidence_button) && caption(evidence_button) == L"更换验证文件夹" &&
           caption(app.evidence_status).find(L"适用于当前鼠标") != std::wstring::npos,
           "Importing matching evidence should show a usable record and a replacement action");
 
@@ -761,6 +856,7 @@ void check_native_controls() {
     SendMessageW(startup, BM_CLICK, 0, 0);
     check(backend.saved_startup == true && SendMessageW(startup, BM_GETCHECK, 0, 0) == BST_CHECKED &&
           !app.settings_error.empty() && shown(app.settings_notice), "Failed startup writes should show a warning and restore the checkbox");
+    check(fully_visible(automatic), "A warning and selected directory should still leave the update controls reachable");
     backend.fail_settings_write = false;
     SendMessageW(startup, BM_CLICK, 0, 0);
     check(backend.saved_startup == false && app.settings_error.empty() && !shown(app.settings_notice),

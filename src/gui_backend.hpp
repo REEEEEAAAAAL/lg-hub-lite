@@ -1,6 +1,7 @@
 #pragma once
 #include "lgh/windows.hpp"
 #include "lgh/editor.hpp"
+#include "updates.hpp"
 #include <windows.h>
 
 namespace lgh::gui {
@@ -51,6 +52,10 @@ struct EditorBackend {
     /** 空值表示当前用户的启动项无法读取。 */
     virtual std::optional<bool> startup_enabled() = 0;
     virtual bool set_startup(bool enabled) = 0;
+    virtual UpdateSettings update_settings() = 0;
+    virtual bool set_automatic_updates(bool enabled) = 0;
+    virtual void remember_update_attempt(std::int64_t timestamp) = 0;
+    virtual void remember_release(const std::wstring& tag) = 0;
     virtual bool writes_enabled() const = 0;
 };
 
