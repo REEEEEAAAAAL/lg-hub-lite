@@ -92,7 +92,7 @@ G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSP
 
 ## Getting started
 
-Download and extract `lg-hub-lite-v0.1.1-win64.zip` from [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. Run `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` in PowerShell and compare it with `SHA256SUMS.txt` from the same release.
+Download and extract `lg-hub-lite-v0.1.1-win64.zip` from [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. Run `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` in PowerShell and compare it with the SHA-256 shown next to the ZIP under Assets on the same release page.
 
 1. **Connect and read.** Plug in the USB cable or receiver, run `LG Hub Lite.exe` from the portable folder, and select your mouse under **设备连接** (Device connection). If a wireless mouse is asleep, wake it and select **重新读取** (Reload). You can stop here for read-only inspection.
 2. **Enable saving.** Close G HUB, OMM, and Logitech Gaming Software. Prepare the validation folder for this mouse using `lghub-lite-cli.exe` as described under [Device writes and recovery](#device-writes-and-recovery), then open **应用设置** (App settings) in the upper-right corner and select **选取验收文件夹** (Choose validation folder). The chosen path is remembered for the current Windows user.

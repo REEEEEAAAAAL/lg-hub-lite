@@ -91,7 +91,7 @@ G502 HERO 包括使用相同设备 ID 的 SE、K/DA 等版本。G502 X LIGHTSPEE
 
 ## 开始使用
 
-从 [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1) 下载并解压 `lg-hub-lite-v0.1.1-win64.zip`。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。可用 PowerShell 的 `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` 与同一 Release 的 `SHA256SUMS.txt` 核对。
+从 [GitHub Releases](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/tag/v0.1.1) 下载并解压 `lg-hub-lite-v0.1.1-win64.zip`。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。可用 PowerShell 的 `Get-FileHash .\lg-hub-lite-v0.1.1-win64.zip -Algorithm SHA256` 与同一 Release 的 Assets 列表中 ZIP 文件旁的 SHA-256 核对。
 
 1. **连接并读取。** 接上 USB 数据线或插入接收器，运行便携目录中的 `LG Hub Lite.exe`，在「设备连接」中选择鼠标。无线鼠标休眠时，先移动唤醒再点「重新读取」。只查看当前设置到此即可。
 2. **启用保存。** 关闭 G HUB、OMM 和 Logitech Gaming Software。按[写入与恢复](#写入与恢复)用 `lghub-lite-cli.exe` 为这只鼠标生成双快照与 `acceptance.txt`，再打开右上角「应用设置」，点击「选取验收文件夹」选择该目录。程序会为当前用户记住路径，后续无需重复选取。
