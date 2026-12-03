@@ -1,4 +1,6 @@
+#include "language_preference.hpp"
 #include "guide_window.hpp"
+#include "guide_strings.hpp"
 #include <windows.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -22,33 +24,33 @@ struct Case {
     unsigned rate=0,sector=1,start_dpi=3,expected_dpi=3,expected_profile=1;
     unsigned button_slot=9;
 };
-std::vector<Case> cases() {
+std::vector<Case> cases(UiLocale tr) {
     // 实机计划使用已核对的配置 1/2，以及上方和下方音量键的实体槽位。
     std::vector<Case> result{
-        {L"单个键盘键",L"按一下上方音量键并松开，窗口应收到键盘 F24。",Kind::key,Action{ActionKind::key,0x73}},
-        {L"修饰键加单键",L"按一下上方音量键并松开，窗口应收到 Ctrl + Shift + F24。",Kind::key,Action{ActionKind::key,0x73,3}},
-        {L"禁用按键",L"按三次上方音量键，应没有按键或媒体输出，再点“读取/确认结果”。",Kind::disabled,Action{ActionKind::disabled}},
-        {L"普通鼠标按键",L"按一下上方音量键，应收到鼠标前进键（按键 5）。",Kind::mouse,Action{ActionKind::mouse,5}}
+        {tr(guide::singleKey),tr(guide::singleKeyHint),Kind::key,Action{ActionKind::key,0x73}},
+        {tr(guide::shortcut),tr(guide::shortcutHint),Kind::key,Action{ActionKind::key,0x73,3}},
+        {tr(guide::disabled),tr(guide::disabledHint),Kind::disabled,Action{ActionKind::disabled}},
+        {tr(guide::mouseButton),tr(guide::mouseButtonHint),Kind::mouse,Action{ActionKind::mouse,5}}
     };
-    for(auto [value,name]:std::vector<std::pair<unsigned,const wchar_t*>>{{0xb5,L"下一曲"},{0xb6,L"上一曲"},{0xb7,L"停止"},{0xcd,L"播放/暂停"},{0xe2,L"静音"},{0xe9,L"音量加"},{0xea,L"音量减"}})
-        result.push_back({std::wstring(L"媒体键：")+name,L"按一下上方音量键并松开，窗口识别设备发出的媒体 usage。",Kind::media,Action{ActionKind::media,static_cast<std::uint16_t>(value)}});
-    result.push_back({L"DPI 上调",L"按一下上方音量键，松开后点击“读取/确认结果”；应变为档位 4。",Kind::dpi,Action{ActionKind::special,3},0,1,3,4});
-    result.push_back({L"DPI 下调",L"按一下上方音量键，松开后点击“读取/确认结果”；应变为档位 2。",Kind::dpi,Action{ActionKind::special,4},0,1,3,2});
-    result.push_back({L"DPI 循环与末档回绕",L"开始时在末档 4。按一下上方音量键，再点击“读取/确认结果”；应回到档位 0。",Kind::dpi,Action{ActionKind::special,5},0,1,4,0});
-    result.push_back({L"返回默认 DPI",L"开始时在档位 0。按一下上方音量键，再点击“读取/确认结果”；应回到默认档位 3。",Kind::dpi,Action{ActionKind::special,6},0,1,0,3});
-    result.push_back({L"删除未引用 DPI 档位",L"末档 4 临时禁用，默认/Shift 均不引用它。按一下上方音量键，再点击“读取/确认结果”；应跳过末档并回到档位 0。",Kind::dpi_slots,Action{ActionKind::special,5},0,1,3,0});
-    result.push_back({L"DPI Shift 按住与释放",L"按住上方音量键，同时点击“读取/确认结果”。看到 800 DPI 的提示后松开，再点击一次读取，应恢复 3300 DPI。",Kind::shift,Action{ActionKind::special,7}});
-    result.push_back({L"下一个已有配置",L"按一下上方音量键，再点击“读取/确认结果”；应切换到已有配置 2。",Kind::profile,Action{ActionKind::special,8},0,1,3,3,2});
-    result.push_back({L"上一个已有配置",L"本项先使用配置 2。按一下上方音量键，再点击“读取/确认结果”；应回到配置 1。",Kind::profile,Action{ActionKind::special,9},0,2,2,3,1});
-    result.push_back({L"已有配置循环",L"按一下上方音量键，再点击“读取/确认结果”；应切换到配置 2。",Kind::profile,Action{ActionKind::special,10},0,1,3,3,2});
+    for(auto [value,name]:std::vector<std::pair<unsigned,const wchar_t*>>{{0xb5,tr(guide::nextTrack)},{0xb6,tr(guide::prevTrack)},{0xb7,tr(guide::stop)},{0xcd,tr(guide::playPause)},{0xe2,tr(guide::mute)},{0xe9,tr(guide::volumeUp)},{0xea,tr(guide::volumeDown)}})
+        result.push_back({std::wstring(tr(guide::mediaKey))+name,tr(guide::mediaHint),Kind::media,Action{ActionKind::media,static_cast<std::uint16_t>(value)}});
+    result.push_back({tr(guide::dpiUp),tr(guide::dpiUpHint),Kind::dpi,Action{ActionKind::special,3},0,1,3,4});
+    result.push_back({tr(guide::dpiDown),tr(guide::dpiDownHint),Kind::dpi,Action{ActionKind::special,4},0,1,3,2});
+    result.push_back({tr(guide::dpiCycle),tr(guide::dpiCycleHint),Kind::dpi,Action{ActionKind::special,5},0,1,4,0});
+    result.push_back({tr(guide::defaultDpi),tr(guide::defaultDpiHint),Kind::dpi,Action{ActionKind::special,6},0,1,0,3});
+    result.push_back({tr(guide::removeStage),tr(guide::removeStageHint),Kind::dpi_slots,Action{ActionKind::special,5},0,1,3,0});
+    result.push_back({tr(guide::holdShift),tr(guide::holdShiftHint),Kind::shift,Action{ActionKind::special,7}});
+    result.push_back({tr(guide::nextProfile),tr(guide::nextProfileHint),Kind::profile,Action{ActionKind::special,8},0,1,3,3,2});
+    result.push_back({tr(guide::prevProfile),tr(guide::prevProfileHint),Kind::profile,Action{ActionKind::special,9},0,2,2,3,1});
+    result.push_back({tr(guide::cycleProfile),tr(guide::cycleProfileHint),Kind::profile,Action{ActionKind::special,10},0,1,3,3,2});
     for(unsigned hz:{125u,250u,500u,1000u})
-        result.push_back({std::to_wstring(hz)+L" Hz 输入报告实测",L"在本窗口内连续快速画圈约 5 秒。中途停顿超过 50 毫秒会重新计时。",Kind::rate,{},hz});
-    result.push_back({L"默认与 Shift 档位设置",L"自动核对默认档位 2、Shift 档位 0，以及档位 3 修改为 3350 DPI。点击“读取/确认结果”。",Kind::settings,{}});
-    result.push_back({L"直接切换已有配置",L"自动切换到已有配置 2，点击“读取/确认结果”核对。",Kind::profile,{},0,2,2,2,2});
+        result.push_back({std::to_wstring(hz)+tr(guide::rateTest),tr(guide::rateHint),Kind::rate,{},hz});
+    result.push_back({tr(guide::stageSettings),tr(guide::stageSettingsHint),Kind::settings,{}});
+    result.push_back({tr(guide::directProfile),tr(guide::directProfileHint),Kind::profile,{},0,2,2,2,2});
     // 上方键在无线追踪中出现过一次轻点产生两个触发。用下方键独立复核配置流程。
-    result.push_back({L"删除后恢复五档的循环回归",L"应用完成后，只轻点一次下方音量键并完全松开。窗口会自动读取，应到 5000 DPI。",Kind::dpi_restored,Action{ActionKind::special,5},0,1,3,4,1,10});
-    result.push_back({L"单击报告计数（五轮）",L"每轮只轻点一次上方音量键并完全松开，等待一秒，再点击“读取/确认结果”。共五轮；记录实际 F24 按下/释放次数，不执行系统快捷键。",Kind::key_count,Action{ActionKind::key,0x73}});
-    result.push_back({L"上方音量键短按复测",L"应用完成后，只轻点一次上方音量键并完全松开。窗口会自动读取，应到 5000 DPI。",Kind::dpi_restored,Action{ActionKind::special,5},0,1,3,4});
+    result.push_back({tr(guide::cycleRestored),tr(guide::lowerTapHint),Kind::dpi_restored,Action{ActionKind::special,5},0,1,3,4,1,10});
+    result.push_back({tr(guide::fiveTrials),tr(guide::fiveTrialsHint),Kind::key_count,Action{ActionKind::key,0x73}});
+    result.push_back({tr(guide::upperTap),tr(guide::upperTapHint),Kind::dpi_restored,Action{ActionKind::special,5},0,1,3,4});
     return result;
 }
 struct Outcome {
@@ -63,11 +65,12 @@ struct Session {
     std::filesystem::path log_path;
     std::ofstream log;
     std::optional<Snapshot> baseline;
-    std::vector<Case> tests=cases();
+    UiLocale tr;
+    std::vector<Case> tests=cases(tr);
     std::size_t current=0;
     HWND window=nullptr,text=nullptr,apply=nullptr,inspect=nullptr,next=nullptr,finish=nullptr;
     GuideFrame* frame=nullptr;
-    std::wstring physical,status=L"正在读取设备并创建原始备份……";
+    std::wstring physical,status=tr(guide::initialBackup);
     std::jthread worker;
     std::map<HANDLE,bool> devices;
     std::map<HANDLE,Bytes> preparsed;
@@ -83,10 +86,10 @@ struct Session {
     std::optional<Clock::time_point> counting_down_time;
     std::optional<Clock::time_point> motion_start,last_motion;
     std::uint64_t motion_count=0;
-    explicit Session(HidCollection c,std::uint8_t i,Evidence e,std::filesystem::path p)
-        :collection(std::move(c)),index(i),evidence(std::move(e)),log_path(std::move(p)) {}
+    explicit Session(UiLocale locale,HidCollection c,std::uint8_t i,Evidence e,std::filesystem::path p)
+        :collection(std::move(c)),index(i),evidence(std::move(e)),log_path(std::move(p)),tr(locale) {}
     const Case& test() const { return tests.at(current); }
-    std::wstring cycle_key() const { return test().button_slot==10 ? L"下方音量键" : L"上方音量键"; }
+    std::wstring cycle_key() const { return test().button_slot==10 ? tr(guide::lowerButton) : tr(guide::upperButton); }
     void write(const std::string& line) { log<<line<<'\n'<<std::flush; require(log.good(),"Cannot persist acceptance result"); }
     unsigned total() const { return last_case-first_case+1; }
     std::string trace_time() const {
@@ -96,25 +99,25 @@ struct Session {
         return "profile="+std::to_string(s.active_sector)+" slot="+std::to_string(s.dpi_index)+" dpi="+std::to_string(s.current_dpi);
     }
     void show() {
-        std::wstring body=L"阶段一/二功能验收（不安装驱动，不模拟输入）\r\n\r\n";
+        std::wstring body=tr(guide::acceptanceHeading);
         if(current<last_case) {
-            auto guide=test().guide;
+            auto instructions=test().guide;
             if(test().kind==Kind::dpi_restored) {
-                if(cycle_step==CycleStep::prepare_second) guide=L"第一步已完成。请先点击“准备第二次”，再按窗口提示操作。";
-                if(cycle_step==CycleStep::second) guide=L"只轻点一次"+cycle_key()+L"并完全松开。窗口会自动读取，应回到 800 DPI。";
+                if(cycle_step==CycleStep::prepare_second) instructions=tr(guide::prepareSecondHint);
+                if(cycle_step==CycleStep::second) instructions=tr(guide::tapOnce)+cycle_key()+tr(guide::releaseHint);
             }
-            body+=L"第 "+std::to_wstring(current+1)+L" / "+std::to_wstring(last_case)+L" 项："+test().title+L"\r\n\r\n"+guide;
+            body+=tr(guide::caseNumber)+std::to_wstring(current+1)+L" / "+std::to_wstring(last_case)+tr(guide::caseTitle)+test().title+L"\r\n\r\n"+instructions;
             if(test().kind==Kind::dpi || test().kind==Kind::dpi_slots)
-                body+=L"\r\n只按一次后读取。若未通过，请保留读数，不要补按到目标值。";
-            body+=L"\r\n\r\n本项会先备份，再临时调整配置或音量键。\r\n下一项前恢复原始配置。测试时请保持本窗口在前台。";
+                body+=tr(guide::oneTapOnly);
+            body+=tr(guide::restoreHint);
         }
         body+=L"\r\n\r\n"+status;
         SetWindowTextW(text,body.c_str());
-        SetWindowTextW(apply,baseline ? L"应用本项" : L"唤醒后重新读取");
+        SetWindowTextW(apply,baseline ? tr(guide::apply) : tr(guide::wakeReload));
         EnableWindow(apply,!busy && !active && current<last_case);
         const bool automatic=current<last_case && (test().kind==Kind::key || test().kind==Kind::mouse || test().kind==Kind::media || test().kind==Kind::rate);
         const bool cycle=current<last_case && test().kind==Kind::dpi_restored;
-        SetWindowTextW(inspect,cycle ? L"准备第二次" : L"读取/确认结果");
+        SetWindowTextW(inspect,cycle ? tr(guide::prepareSecond) : tr(guide::check));
         EnableWindow(inspect,!busy && active && !passed && !automatic &&
             (!cycle || (cycle_step==CycleStep::prepare_second && !transition_failed)));
         EnableWindow(next,!busy && passed);
@@ -123,7 +126,7 @@ struct Session {
     void succeed(const std::string& detail) {
         if(passed) return;
         passed=true; ++pass_count;
-        status=current+1==last_case ? L"本项通过。点击“恢复并结束”。" : L"本项通过。点击“恢复后下一项”继续。";
+        status=current+1==last_case ? tr(guide::passedLast) : tr(guide::passed);
         write("PASS case="+std::to_string(current)+" "+detail); show();
     }
     void launch(std::function<Outcome()> job) {
@@ -151,9 +154,9 @@ struct Session {
             write(std::string("PROCESS elevated=")+(elevation.TokenIsElevated ? "yes":"no"));
         }
         launch([this] {
-            HidDevice device(collection,index); require(!device.conflicts_running(),"请先从托盘退出 G HUB/OMM",Errc::conflict);
-            auto snapshot=device.read(); evidence.validate_for(snapshot); require(snapshot.mode==1,"请先明确切换至板载模式");
-            require(same_storage(evidence.wired,snapshot),"设备存储与原始验收基线不同，请先核对恢复",Errc::conflict);
+            HidDevice device(collection,index); require(!device.conflicts_running(),tr(guide::quitTools),Errc::conflict);
+            auto snapshot=device.read(); evidence.validate_for(snapshot); require(snapshot.mode==1,tr(guide::requireOnboard));
+            require(same_storage(evidence.wired,snapshot),tr(guide::verifyBaseline),Errc::conflict);
             FileBackups backups(backup_directory()); auto path=backups.persist(snapshot);
             write("BASELINE_BACKUP "+path.filename().string());
             spy_feature=device.button_info().feature;
@@ -166,11 +169,11 @@ struct Session {
         press_count=0; button_held=false; transition_failed=false;
         cycle_step=CycleStep::first; trace_start=Clock::now();
         key_trial=0; key_count_down=0; key_count_up=0; key_count_repeat=0; counting_held=false; counting_down_time.reset();
-        status=L"正在备份、应用本项并完整读回……";
+        status=tr(guide::applying);
         launch([this] {
             HidDevice device(collection,index); FileBackups backups(backup_directory()); ConfigService service(device,backups);
             auto fresh=device.read();
-            require(same_storage(*baseline,fresh),"设备配置与原始基线不同，请先恢复原配置",Errc::conflict);
+            require(same_storage(*baseline,fresh),tr(guide::restoreOriginal),Errc::conflict);
             const auto c=test(); SaveResult saved{SaveState::unchanged,"",{}};
             if(c.kind==Kind::shift || c.kind==Kind::settings || c.kind==Kind::dpi_slots || c.kind==Kind::dpi_restored) {
                 Patch p; p.sector=1; DpiPatch dpi{};
@@ -200,7 +203,7 @@ struct Session {
                 saved=service.save(after,p,evidence,false,static_cast<std::uint8_t>(start_dpi));
                 require(saved.state==SaveState::success || saved.state==SaveState::unchanged,saved.detail); after=device.read();
             }
-            require(after.active_sector==c.sector && after.dpi_index==start_dpi,"验收起始配置/档位不正确："+runtime(after));
+            require(after.active_sector==c.sector && after.dpi_index==start_dpi,tr(guide::wrongStart)+runtime(after));
             if(c.kind==Kind::dpi_restored) {
                 onboard_feature=after.feature_indices.at(0x8100);
                 spy_owned=true;
@@ -214,20 +217,20 @@ struct Session {
         if(test().kind==Kind::key_count) {
             write("KEY_TRIAL trial="+std::to_string(key_trial+1)+" down="+std::to_string(key_count_down)+" up="+std::to_string(key_count_up)+" repeats="+std::to_string(key_count_repeat));
             if(key_count_down!=1 || key_count_up!=1 || key_count_repeat || counting_held) {
-                status=L"本轮报告：按下 "+std::to_wstring(key_count_down)+L" 次，释放 "+std::to_wstring(key_count_up)+L" 次，重复按下 "+std::to_wstring(key_count_repeat)+L" 次。请保留日志，不再补按。";
+                status=tr(guide::pressCount)+std::to_wstring(key_count_down)+tr(guide::releaseCount)+std::to_wstring(key_count_up)+tr(guide::repeatCount)+std::to_wstring(key_count_repeat)+tr(guide::keepLog);
                 show(); return;
             }
             if(++key_trial==5) { succeed("five manual clicks each produced exactly one F24 press/release"); return; }
             key_count_down=0; key_count_up=0; key_count_repeat=0; counting_down_time.reset();
-            status=L"本轮是一对按下/释放。下一轮 "+std::to_wstring(key_trial+1)+L" / 5：轻点一次、完全松开，等待一秒再确认。";
+            status=tr(guide::nextTrial)+std::to_wstring(key_trial+1)+tr(guide::trialHint);
             show(); return;
         }
         if(test().kind==Kind::disabled) {
             if(!unexpected) succeed("disabled: explicit confirmation of manual presses and no target output");
-            else { status=L"禁用期间检测到额外按键输出，未通过。请恢复后复核。"; show(); }
+            else { status=tr(guide::unexpectedInput); show(); }
             return;
         }
-        status=L"正在只读核对运行状态……";
+        status=tr(guide::reading);
         launch([this] { HidDevice d(collection,index); Outcome r; r.snapshot=d.read(); return r; });
     }
     void inspect_click() {
@@ -236,12 +239,12 @@ struct Session {
         if(cycle_step==CycleStep::prepare_second && !transition_failed) {
             cycle_step=CycleStep::second;
             write("ARM_SECOND"+trace_time());
-            status=L"第二步已准备好，请轻点一次"+cycle_key()+L"。";
+            status=tr(guide::secondReady)+cycle_key()+tr(guide::endPeriod);
             show();
         }
     }
     void restore(bool closing) {
-        close_requested=closing; active=false; status=L"正在从原始备份恢复并完整核对……";
+        close_requested=closing; active=false; status=tr(guide::restoring);
         launch([this] {
             HidDevice d(collection,index); FileBackups b(backup_directory()); ConfigService service(d,b);
             auto fresh=d.read();
@@ -255,7 +258,7 @@ struct Session {
             Patch p; p.sector=baseline->active_sector;
             auto result=service.save(fresh,p,evidence,true,baseline->dpi_index);
             require(result.state==SaveState::success || result.state==SaveState::unchanged,result.detail);
-            auto final=d.read(); require(same_storage(*baseline,final),"原始配置恢复后的完整扇区不一致");
+            auto final=d.read(); require(same_storage(*baseline,final),tr(guide::restoreMismatch));
             if(spy_owned) {
                 d.set_button_reports(spy_feature,false);
                 spy_owned=false;
@@ -275,19 +278,19 @@ struct Session {
             if(size) {
                 MultiByteToWideChar(CP_UTF8,0,result->error.c_str(),-1,message.data(),size);
                 message.resize(static_cast<std::size_t>(size-1));
-            } else message=L"错误详情见本地日志。";
-            status=L"本步未完成："+message+L"\r\n若无线休眠，请移动鼠标唤醒，再重试或恢复。";
+            } else message=tr(guide::errorDetails);
+            status=tr(guide::incomplete)+message+tr(guide::wakeRetry);
             active=false; close_requested=false; show(); return;
         }
-        if(result->initial) { baseline=*result->snapshot; status=L"基线和原始备份已保存。点击“应用本项”开始。"; }
+        if(result->initial) { baseline=*result->snapshot; status=tr(guide::baselineSaved); }
         else if(result->restored) {
             dirty=false; active=false;
             if(close_requested) { write("END passed="+std::to_string(pass_count)+"/"+std::to_string(total())+" restored=yes"); DestroyWindow(window); return; }
             ++current; passed=false;
-            if(current==last_case) { status=L"本轮验收项目完成，原始配置已恢复。点击“恢复并结束”。"; }
-            else status=L"原始配置已恢复，准备下一项。";
+            if(current==last_case) { status=tr(guide::allDone); }
+            else status=tr(guide::restored);
         } else if(result->applied) {
-            active=true; status=L"应用与完整读回通过。现在按上方说明操作，再确认结果。";
+            active=true; status=tr(guide::applied);
         } else {
             const auto& actual=*result->snapshot; const auto& c=test();
             // spy 通知可能未启用；零仅表示没收到通知，不作为实际按键次数的证明。
@@ -307,7 +310,7 @@ struct Session {
                 if(ok && c.kind==Kind::dpi_restored && !second) {
                     cycle_step=CycleStep::prepare_second;
                     write("REGRESSION last DPI slot participates again");
-                    status=L"末档 5000 DPI 已验证。点击“准备第二次”。";
+                    status=tr(guide::lastStage);
                     show(); if(close_requested) PostMessageW(window,WM_CLOSE,0,0); return;
                 }
             }
@@ -320,7 +323,7 @@ struct Session {
                 if(!shift_checked) {
                     ok=actual.current_dpi==800;
                     if(ok) {
-                        shift_checked=true; status=L"按住时已读到 800 DPI，请松开上方音量键。";
+                        shift_checked=true; status=tr(guide::shiftHeld);
                         show(); if(close_requested) PostMessageW(window,WM_CLOSE,0,0); return;
                     }
                 } else ok=actual.current_dpi==3300;
@@ -330,8 +333,8 @@ struct Session {
                 if(close_requested) PostMessageW(window,WM_CLOSE,0,0);
                 return;
             }
-            status=L"实际：档位 "+std::to_wstring(actual.dpi_index)+L"，"+std::to_wstring(actual.current_dpi)+L" DPI。";
-            status+=L"尚未达到预期，请先保留当前状态，不要再按，告知实际读数。";
+            status=tr(guide::observedStage)+std::to_wstring(actual.dpi_index)+tr(guide::separator)+std::to_wstring(actual.current_dpi)+tr(guide::dpiEnd);
+            status+=tr(guide::unexpectedState);
         }
         show();
         if(close_requested) PostMessageW(window,WM_CLOSE,0,0);
@@ -401,7 +404,7 @@ struct Session {
                     double hz=static_cast<double>(motion_count-1)/seconds;
                     write("MEASURE rate="+std::to_string(c.rate)+" observed_hz="+std::to_string(hz)+" samples="+std::to_string(motion_count));
                     if(hz>=c.rate*0.8 && hz<=c.rate*1.2) succeed("foreground Raw Input sample frequency="+std::to_string(hz));
-                    else { status=L"观测频率为 "+std::to_wstring(static_cast<unsigned>(hz))+L" Hz，未达到本项范围，请连续快速移动重试。"; motion_start.reset();last_motion.reset();show(); }
+                    else { status=tr(guide::observedRate)+std::to_wstring(static_cast<unsigned>(hz))+tr(guide::rateOutside); motion_start.reset();last_motion.reset();show(); }
                 }
             }
         } else if(raw.header.dwType==RIM_TYPEHID) {
@@ -426,7 +429,7 @@ struct Session {
                         if(cycle_step==CycleStep::prepare_second && !transition_failed) {
                             transition_failed=true;
                             write("FAIL_TRANSITION second press before arming");
-                            status=L"第二步准备前已收到额外按键。请恢复并结束。";
+                            status=tr(guide::extraPress);
                             show();
                         } else if(!busy && !transition_failed) read_result();
                     }
@@ -486,7 +489,7 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
         case WM_DESTROY: PostQuitMessage(0); return 0;
         }
     } catch(const std::exception& e) {
-        session->status=L"本步发生错误，请先点击“恢复并结束”。"; session->show();
+        session->status=session->tr(guide::stepError); session->show();
         if(session->log.good()) session->write(std::string("ERROR ")+e.what());
         return 0;
     }
@@ -495,14 +498,15 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
 }
 int run_acceptance(const HidCollection& collection,std::uint8_t index,const Evidence& evidence,const std::filesystem::path& log,unsigned first_case,unsigned last_case) {
     // 此套用例使用该型号的音量键位置及原始配置，其他型号需要单独的实机步骤。
+    const UiLocale tr{preferred_language()};
     require(mouse_model(evidence.wired.identity) == mouse_model(0xc098),
-            "此验收流程仅适用于 G502 X LIGHTSPEED", Errc::unsupported);
-    Session session(collection,index,evidence,log);
+            tr(guide::modelRequired), Errc::unsupported);
+    Session session(tr,collection,index,evidence,log);
     if(!last_case) last_case=std::max(first_case,functional_cases);
     require(first_case>=1 && first_case<=last_case && last_case<=session.tests.size(),"Invalid acceptance range");
     session.first_case=first_case; session.last_case=last_case; session.current=first_case-1;
-    GuideFrame frame(L"LGHubLiteAcceptance", L"LG Hub Lite — 阶段二完整验收", procedure, &session,
-                     {L"应用本项", L"读取/确认结果", L"恢复后下一项", L"恢复并结束"});
+    GuideFrame frame(L"LGHubLiteAcceptance", tr(guide::acceptanceTitle), procedure, &session,
+                     {tr(guide::apply), tr(guide::check), tr(guide::next), tr(guide::restoreFinish)});
     session.frame = &frame;
     auto window = frame.window;
     session.text = frame.text;

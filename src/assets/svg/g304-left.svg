@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="440" viewBox="0 0 72 220">
+  <title>G304 / G305 LIGHTSPEED left</title>
+  <defs>
+    <linearGradient id="shell" x2=".91" y2=".8"><stop stop-color="#778490"/><stop offset=".38" stop-color="#53606d"/><stop offset=".78" stop-color="#323d49"/><stop offset="1" stop-color="#202a34"/></linearGradient>
+    <linearGradient id="key" x2=".92" y2=".55"><stop stop-color="#97a3ad"/><stop offset=".28" stop-color="#77848f"/><stop offset="1" stop-color="#454f5c"/></linearGradient>
+    <linearGradient id="grip" x2="1" y2=".3"><stop stop-color="#242f3a"/><stop offset=".7" stop-color="#424f5a"/><stop offset="1" stop-color="#2b3540"/></linearGradient>
+  </defs>
+  <g stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+    <g id="scroll-wheel">
+      <path d="M33 30 C42 33 49 47 48 57 L41 58 30 36Z" fill="url(#grip)"/>
+      <path d="M38 35 l-2 2 M41 39 l-2 2 M44 44 l-2 2 M46 49 l-2 2" fill="none" stroke="#89949c" stroke-width="1.2"/>
+    </g>
+    <path id="housing" d="M17 1.5 C25 2 34 22 43 42 C56 72 70.5 98 70.5 127 C70.5 164 56 194 37 211 C31 216 22 219 15 218 C7 216 2 204 2 189 L1.5 34 C1.5 19 10 1.5 17 1.5Z" fill="url(#shell)"/>
+    <path id="side-wall" d="M12 12 C12 45 26 76 32 97 C40 127 35 175 25 213 Q11 219 6 197 Q4 189 4 171 L4 35 Q5 20 12 12Z" fill="url(#grip)"/>
+    <path id="primary-button" d="M17 3 C25 4 35 28 46 52 Q55 71 59 83 L48 91 C41 62 23 22 15 14Z" fill="url(#key)"/>
+    <path id="cover-seam" d="M60 86 Q54 90 43 95 C46 123 44 148 39 171" fill="none"/>
+    <g id="thumb-buttons" fill="url(#key)">
+      <path id="front-thumb" d="M31 63 Q34 61 35 65 L40 89 Q41 93 38 94 L35 94 Q33 94 33 91 L29 67 Q28 64 31 63Z"/>
+      <path id="rear-thumb" d="M38 98 Q42 97 42 101 L43 123 Q43 129 39 131 Q36 132 36 128 L35 103 Q35 99 38 98Z"/>
+    </g>
+  </g>
+</svg>

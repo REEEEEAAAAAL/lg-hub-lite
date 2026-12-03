@@ -1,4 +1,5 @@
 #include "gui.hpp"
+#include "gui_strings.hpp"
 #include <algorithm>
 #include <bit>
 #include <commctrl.h>
@@ -248,7 +249,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
 }
 
 /** 只在文件选择期间初始化 Shell COM。取消返回空路径，所选条目必须有本地文件系统路径。 */
-std::filesystem::path select_path(HWND owner, bool folder, const std::filesystem::path& initial) {
+std::filesystem::path select_path(UiLocale tr, HWND owner, bool folder, const std::filesystem::path& initial) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     require(SUCCEEDED(com), "Cannot initialize Windows file picker", Errc::io);
     struct Com { ~Com() { CoUninitialize(); } } uninitialize;
@@ -261,8 +262,8 @@ std::filesystem::path select_path(HWND owner, bool folder, const std::filesystem
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST;
     if (folder) options |= FOS_PICKFOLDERS;
     dialog->SetOptions(options);
-    dialog->SetTitle(folder ? L"选择含有这只鼠标的两份设置快照和 validation.txt 的文件夹" : L"选择要恢复的 LG Hub Lite 备份");
-    const COMDLG_FILTERSPEC filters[]{{L"LG Hub Lite 快照和备份", L"*.lghsnap;*.lghbackup"}};
+    dialog->SetTitle(folder ? tr(ui::folderPicker) : tr(ui::backupPicker));
+    const COMDLG_FILTERSPEC filters[]{{tr(ui::backupFilter), L"*.lghsnap;*.lghbackup"}};
     if (!folder) dialog->SetFileTypes(1, filters);
     if (!initial.empty()) {
         IShellItem* item = nullptr;
@@ -300,13 +301,13 @@ bool active_profile_changed(const Snapshot& previous, const Snapshot& current) {
     return current.mode == 1 && (previous.mode != 1 || previous.active_sector != current.active_sector);
 }
 
-std::wstring failure_text(const Failure& failure) {
+UiMessage failure_text(const Failure& failure) {
     if (failure.message.find(L"G HUB") != std::wstring::npos || failure.message.find(L"Conflicting application") != std::wstring::npos)
-        return L"请关闭罗技配置软件后重新读取。";
+        return ui::closeLogitech;
     if (failure.message.find(L"Device changed") != std::wstring::npos)
-        return L"设备配置已在外部变化。请重新读取并检查草稿。";
+        return ui::externalChange;
     if (failure.code == Errc::disconnected || failure.code == Errc::timeout)
-        return L"鼠标连接中断或未响应。请唤醒鼠标或检查连接后重新读取。";
+        return ui::mouseTimeout;
     return failure.message;
 }
 
@@ -342,6 +343,12 @@ INT_PTR CALLBACK close_choice_proc(HWND dialog, UINT message, WPARAM w, LPARAM l
         SetWindowLongPtrW(dialog, DWLP_USER, l);
         auto& choice = *reinterpret_cast<CloseChoice*>(l);
         choice.appearance.apply(dialog);
+        const auto tr = choice.app.tr;
+        SetWindowTextW(dialog, tr(ui::closeTitle));
+        SetDlgItemTextW(dialog, 301, tr(ui::closeQuestion));
+        SetDlgItemTextW(dialog, IDYES, tr(ui::exitApp));
+        SetDlgItemTextW(dialog, IDNO, tr(ui::hideToTray));
+        SetDlgItemTextW(dialog, chx1, tr(ui::rememberClose));
         SendDlgItemMessageW(dialog, 301, WM_SETFONT, reinterpret_cast<WPARAM>(choice.app.heading_font), FALSE);
         for (auto id : {IDYES, IDNO}) choice.app.style_button(GetDlgItem(dialog, id));
         choice.app.style_checkbox(GetDlgItem(dialog, chx1), choice.appearance.palette);
@@ -533,14 +540,14 @@ bool Window::evidence_matches() const {
 /** 这些门槛控制界面能否发起写入，事务仍会在设备上重新执行一致性及冲突检查。 */
 std::wstring Window::access_issue() const {
     if (!base) return L"";
-    if (!matches_latest()) return L"草稿基准待核实。请重新读取，配置变化后可放弃草稿并载入新配置。";
-    if (!backend.writes_enabled()) return L"此构建为只读模式。";
-    if (conflicting) return L"罗技配置软件正在运行。关闭后请重新读取。";
+    if (!matches_latest()) return tr(ui::baselineStale);
+    if (!backend.writes_enabled()) return tr(ui::readOnly);
+    if (conflicting) return tr(ui::toolsRunning);
     if (!evidence) return evidence_note.empty()
-        ? L"要保存或恢复配置，请打开右上角「应用设置」选择验证文件夹。"
-        : L"验证文件读取失败。请打开右上角「应用设置」重新选择验证文件夹。";
+        ? tr(ui::needEvidence)
+        : tr(ui::reselectEvidence);
     if (!evidence_matches())
-        return L"验证文件与当前鼠标不匹配。请在右上角「应用设置」更换验证文件夹。";
+        return tr(ui::wrongEvidence);
     return {};
 }
 
@@ -548,23 +555,23 @@ std::wstring Window::access_issue() const {
 std::wstring Window::validation_issue() const {
     if (!draft || !base) return {};
     for (std::size_t i = 0; i < dpi_valid.size(); ++i)
-        if (!dpi_valid[i]) return L"第 " + std::to_wstring(i + 1) + L" 档需要输入设备支持的 DPI 值。";
-    if (draft->active_dpi && !draft->dpi.values.at(*draft->active_dpi)) return L"保存时切换的 DPI 档位须启用。";
+        if (!dpi_valid[i]) return tr(ui::stage) + std::to_wstring(i + 1) + tr(ui::unsupportedStageDpi);
+    if (draft->active_dpi && !draft->dpi.values.at(*draft->active_dpi)) return tr(ui::enableTargetStage);
     const auto& snapshot = base->snapshot;
     if (snapshot.mode == 1 && snapshot.active_sector == sector && snapshot.dpi_index < 5 &&
         draft->original.dpi.values[snapshot.dpi_index] && !draft->dpi.values[snapshot.dpi_index] && !draft->active_dpi)
-        return L"当前生效的 DPI 档位已禁用。请选择保存时切换到的档位。";
+        return tr(ui::activeStageDisabled);
     try {
         (void)apply_patch(base->snapshot, draft->patch(sector));
     } catch (const Error& e) {
-        if (std::string_view(e.what()).find("left button") != std::string_view::npos) return L"配置须保留至少一个普通左键动作。";
-        if (std::string_view(e.what()).find("Default/Shift") != std::string_view::npos) return L"默认和 Shift 档位须引用已启用的档位。";
+        if (std::string_view(e.what()).find("left button") != std::string_view::npos) return tr(ui::leftClickRequired);
+        if (std::string_view(e.what()).find("Default/Shift") != std::string_view::npos) return tr(ui::stageReferences);
         return widen(e.what());
     }
     return {};
 }
 
-void Window::status_text(std::wstring text, Tone style) {
+void Window::status_text(UiMessage text, Tone style) {
     status = std::move(text);
     tone = style;
     render_status();
@@ -589,7 +596,7 @@ void Window::start(std::function<Outcome()> job, bool write) {
         });
     } catch (const std::exception& e) {
         busy = writing = close_after_save = false;
-        status_text(L"无法启动操作。 " + widen(e.what()), Tone::warning);
+        status_text(ui::startFailed + widen(e.what()), Tone::warning);
     }
     if (!checking_profile) render();
 }
@@ -601,12 +608,12 @@ void Window::read() {
     if (stop_preview([this] { read(); })) return;
     preview_blocked = false;
     fresh = false;
-    status_text(L"正在查找并读取鼠标……");
+    status_text(ui::scanning);
     start([this, path = evidence_path] {
         ReadOutcome result{backend.scan(), {}, {}};
         if (!path.empty()) {
             try { result.evidence = backend.load_evidence(path); }
-            catch (const std::exception& e) { result.evidence_note = L"验证文件读取失败。 " + widen(e.what()); }
+            catch (const std::exception& e) { result.evidence_note = ui::evidenceReadFailed + widen(e.what()); }
         }
         return result;
     });
@@ -717,7 +724,7 @@ void Window::accept_result() {
                 unverified_preview = true;
             if (!target->slot || !connection_stable || failure->code == Errc::conflict ||
                 failure->code == Errc::timeout || failure->code == Errc::disconnected) fresh = false;
-            status_text((target->slot ? L"DPI 预览失败。 " : L"尚未恢复预览前的 DPI。 ") + failure_text(*failure), Tone::warning);
+            status_text((target->slot ? ui::previewFailed : ui::previewRestoreFailed) + failure_text(*failure), Tone::warning);
             // 恢复失败时保留基准和恢复责任，下一次重新读取或放弃草稿会再次尝试。
             if (!target->slot) {
                 pending_tray_menu.reset();
@@ -730,14 +737,14 @@ void Window::accept_result() {
                 live_preview = DpiPreview{*actual, target->slot};
                 unverified_preview = false;
                 if (*actual != target->value) {
-                    status_text(L"请求预览 " + std::to_wstring(target->value) + L" DPI，鼠标读回 " +
-                                std::to_wstring(*actual) + L" DPI。", Tone::warning);
-                } else if (status.starts_with(L"请求预览 ")) status_text(L"");
+                    status_text(ui::previewRequested + std::to_wstring(target->value) + ui::previewReadback +
+                                std::to_wstring(*actual) + ui::dpiPeriod, Tone::preview_mismatch);
+                } else if (tone == Tone::preview_mismatch) status_text(L"");
             } else {
                 live_preview.reset();
                 unverified_preview = preview_blocked = false;
                 if (!actual || !connection_stable) fresh = false;
-                if (status.starts_with(L"请求预览 ")) status_text(L"");
+                if (tone == Tone::preview_mismatch) status_text(L"");
             }
         }
         outcome = std::monostate{};
@@ -771,12 +778,12 @@ void Window::accept_result() {
         const bool follow = prior && index && active_profile_changed(prior->snapshot, devices.at(*index).snapshot);
         if (!keep) adopt(index, follow ? 0 : prior_sector);
         else if (matches_latest()) base = devices.at(*selected);
-        if (!connection_stable) status_text(L"读取过程中连接发生变化。请重新读取。", Tone::warning);
-        else if (!index) status_text(readback->scan.note.empty() ? L"草稿对应的鼠标当前未连接。" : std::move(readback->scan.note), Tone::warning);
-        else if (keep && !matches_latest()) status_text(L"设备状态已在外部变化，草稿仍保留。放弃草稿后可载入设备的新配置。", Tone::warning);
-        else if (damaged) status_text(L"配置 " + std::to_wstring(*damaged) + L" 校验失败。可从同一设备的有效备份恢复该配置。", Tone::warning);
-        else if (!draft) status_text(L"板载配置无法解析。当前仅显示可读取的设备状态。", Tone::warning);
-        else status_text(keep ? L"已核对设备，继续编辑原草稿。" : L"已读取设备配置。", keep ? Tone::ok : Tone::clean);
+        if (!connection_stable) status_text(ui::connectionChangedDuringRead, Tone::warning);
+        else if (!index) status_text(readback->scan.note.empty() ? UiMessage(ui::draftDisconnected) : std::move(readback->scan.note), Tone::warning);
+        else if (keep && !matches_latest()) status_text(ui::draftStale, Tone::warning);
+        else if (damaged) status_text(ui::profile + std::to_wstring(*damaged) + ui::checksumFailed, Tone::warning);
+        else if (!draft) status_text(ui::unreadableProfile, Tone::warning);
+        else status_text(keep ? ui::draftVerified : ui::profileRead, keep ? Tone::ok : Tone::clean);
     } else if (auto* profile = std::get_if<ProfileRead>(&outcome)) {
         if (connection_stable && selected == profile->index && profile->battery_checked) {
             devices.at(*selected).battery = profile->battery;
@@ -796,7 +803,7 @@ void Window::accept_result() {
             if (!keep) adopt(selected, follow ? 0 : sector);
             else if (matches_latest()) base = devices.at(*selected);
             const bool stale_draft = keep && !matches_latest();
-            status_text(stale_draft ? L"鼠标运行设置已变化，草稿仍保留。" : L"已同步鼠标运行设置。",
+            status_text(stale_draft ? ui::runtimeChanged : ui::runtimeSynced,
                         stale_draft ? Tone::warning : Tone::ok);
         }
     } else if (auto* imported = std::get_if<ImportedEvidence>(&outcome)) {
@@ -804,9 +811,9 @@ void Window::accept_result() {
         bool accept_import = true;
         if (was_importing && unlisted) {
             const auto name = widen(imported->evidence.wired.identity.name);
-            const auto detail = L"“" + (name.empty() ? L"未命名鼠标" : name) +
-                L"”为未收录型号，板载格式兼容。载入后将使用此文件夹中的验证记录。\n\n确认载入此验证文件夹吗？";
-            accept_import = ask(L"确认载入未收录鼠标", detail, {{IDYES, L"载入"}, {IDCANCEL, L"取消"}}, IDCANCEL) == IDYES;
+            const auto detail = tr(ui::openQuote) + (name.empty() ? tr(ui::unnamedMouse) : name) +
+                tr(ui::confirmUnlistedImportBody);
+            accept_import = ask(tr(ui::confirmUnlistedImport), detail, {{IDYES, tr(ui::load)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) == IDYES;
         }
         if (accept_import) {
             if (unlisted && !imported->remembered)
@@ -815,10 +822,10 @@ void Window::accept_result() {
             evidence_path = std::move(imported->path);
             evidence_note.clear();
             evidence_import_error.clear();
-            status_text(imported->remembered ? L"已载入鼠标验证文件。" : L"已载入验证文件，本次运行有效。", Tone::ok);
+            status_text(imported->remembered ? ui::filesLoaded : ui::filesLoadedSession, Tone::ok);
         } else {
             evidence_import_error.clear();
-            status_text(L"已取消载入未收录鼠标的验证文件。");
+            status_text(ui::importCancelled);
         }
     } else if (auto* runtime = std::get_if<RuntimeSelection>(&outcome)) {
         if (selected) {
@@ -829,10 +836,10 @@ void Window::accept_result() {
         }
         fresh = connection_stable && selected.has_value();
         saved = fresh;
-        status_text(fresh ? L"已切换并核对运行设置。" : L"连接已变化，请重新读取。",
+        status_text(fresh ? ui::runtimeVerified : ui::connectionChanged,
                     fresh ? Tone::ok : Tone::warning);
     } else if (auto* result = std::get_if<SaveResult>(&outcome)) {
-        const auto backup = result->backup.empty() ? L"" : L" 备份 " + result->backup.filename().wstring();
+        const auto backup = result->backup.empty() ? L"" : ui::backupSuffix + result->backup.filename().wstring();
         switch (result->state) {
         case SaveState::success:
         case SaveState::unchanged:
@@ -842,25 +849,25 @@ void Window::accept_result() {
                 saved = true;
             }
             fresh = connection_stable && saved;
-            if (!saved) status_text(L"状态待核实。请重新读取设备。", Tone::warning);
-            else if (!fresh) status_text(L"设备已验证保存结果，随后连接变化。请重新读取。" + backup, Tone::warning);
-            else status_text(profile_target ? L"已更新并核对板载配置列表。" + backup :
-                             result->state == SaveState::success ? L"已写入鼠标并验证读回与生效状态。" + backup :
-                             L"设备设置已一致。", Tone::ok);
+            if (!saved) status_text(ui::reloadState, Tone::warning);
+            else if (!fresh) status_text(ui::savedThenDisconnected + backup, Tone::warning);
+            else status_text(profile_target ? ui::profilesUpdated + backup :
+                             result->state == SaveState::success ? ui::saveVerified + backup :
+                             ui::alreadySaved, Tone::ok);
             break;
         case SaveState::failed:
             fresh = false;
-            status_text((profile_target ? L"配置列表未更改。请重新读取设备状态。" :
-                         L"保存失败，已核对原配置。重新读取后可继续。") + backup, Tone::warning);
+            status_text((profile_target ? ui::profilesUnchanged :
+                         ui::saveFailedVerified) + backup, Tone::warning);
             break;
         case SaveState::persisted_activation_failed:
             fresh = false;
-            status_text(L"板载配置已写入，生效状态待核实。请重新读取。" + backup, Tone::warning);
+            status_text(ui::writtenUnverified + backup, Tone::warning);
             break;
         case SaveState::uncertain:
             fresh = false;
-            status_text((profile_target ? L"配置列表状态待核实。请重新读取。" :
-                         L"状态待核实。请重新读取，可在核实后选择恢复备份。") + backup, Tone::warning);
+            status_text((profile_target ? ui::profilesUnverified :
+                         ui::restoreUnverified) + backup, Tone::warning);
             break;
         }
     } else if (was_checking_battery && !pending_tray_menu && selected && std::holds_alternative<Failure>(outcome)) {
@@ -875,8 +882,8 @@ void Window::accept_result() {
         if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
             failure->code == Errc::timeout || failure->code == Errc::io ||
             (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
-        if (was_importing) evidence_import_error = L"无法载入所选验证文件。 " + failure_text(*failure);
-        status_text((was_write ? L"操作失败。 " : L"无法完成操作。 ") + failure_text(*failure), Tone::warning);
+        if (was_importing) evidence_import_error = ui::importFailed + failure_text(*failure);
+        status_text((was_write ? ui::writeFailed : ui::operationFailed) + failure_text(*failure), Tone::warning);
     }
     const bool need_battery = was_checking_profile && !was_checking_battery && !std::holds_alternative<Failure>(outcome);
     outcome = std::monostate{};
@@ -971,23 +978,23 @@ void Window::change_profile(bool add) {
     const auto target = add ? unused_profile() : profiles.size() > 1 ? std::optional(sector) : std::nullopt;
     if (!target) return;
     const auto source = add ? std::optional(sector) : std::nullopt;
-    const auto operation = add ? L"新增配置" : L"删除当前编辑配置";
-    auto prompt = add ? L"将把已保存的配置 " + std::to_wstring(sector) + L" 复制到板载槽位 " +
-                        std::to_wstring(*target) + L"。" :
-                        L"将从鼠标的配置列表中移除配置 " + std::to_wstring(sector) + L"。";
+    const auto operation = add ? tr(ui::addProfile) : tr(ui::removeCurrent);
+    auto prompt = add ? tr(ui::copyProfile) + std::to_wstring(sector) + tr(ui::copyTarget) +
+                        std::to_wstring(*target) + tr(ui::period) :
+                        tr(ui::removeFromList) + std::to_wstring(sector) + tr(ui::period);
     if (!add && base->snapshot.mode == 1 && base->snapshot.active_sector == sector) {
         const auto fallback = profiles.front() == sector ? profiles.at(1) : profiles.front();
-        prompt += L" 鼠标将先切换到配置 " + std::to_wstring(fallback) + L"。";
+        prompt += tr(ui::switchFirst) + std::to_wstring(fallback) + tr(ui::period);
     }
-    if (dirty()) prompt += L" 操作成功后将丢弃当前草稿。";
-    prompt += L" 程序会先备份鼠标当前配置。";
-    if (ask(operation, prompt, {{IDYES, add ? L"新增配置" : L"删除配置"}, {IDCANCEL, L"取消"}},
+    if (dirty()) prompt += tr(ui::discardAfterChange);
+    prompt += tr(ui::backUpFirst);
+    if (ask(operation, prompt, {{IDYES, add ? tr(ui::addProfile) : tr(ui::removeProfile)}, {IDCANCEL, tr(ui::cancel)}},
             IDCANCEL, add ? IDYES : 0, add ? 0 : IDYES) != IDYES ||
         !confirm_unlisted_write() || !access_issue().empty()) return;
     auto commit = [this, target = *target, source] {
         if (!access_issue().empty()) return;
         profile_change_target = target;
-        status_text(L"正在备份、更新并核对板载配置列表……");
+        status_text(ui::updatingProfiles);
         start([this, device = *base, record = *evidence, target, source] {
             return backend.change_profile(device, record, target, source);
         }, true);
@@ -1003,12 +1010,12 @@ void Window::choose_evidence() {
     if (stop_preview([this] { choose_evidence(); })) return;
     try {
         modal = true;
-        const auto path = select_path(hwnd, true, evidence_path);
+        const auto path = select_path(tr, hwnd, true, evidence_path);
         modal = false;
         if (path.empty()) return;
         evidence_import_error.clear();
         importing_evidence = true;
-        status_text(L"正在检查所选文件是否适用于这只鼠标……");
+        status_text(ui::checkingEvidence);
         start([this, path] {
             auto record = backend.load_evidence(path);
             const bool known = mouse_model(record.wired.identity) != nullptr;
@@ -1022,7 +1029,7 @@ void Window::choose_evidence() {
         }
     } catch (const std::exception& e) {
         modal = false;
-        status_text(L"无法选择验证文件夹。 " + widen(e.what()), Tone::warning);
+        status_text(ui::folderPickerFailed + widen(e.what()), Tone::warning);
         evidence_import_error = status;
         render();
     }
@@ -1036,9 +1043,9 @@ bool Window::confirm_unlisted_write() {
     if (std::find(confirmed_unlisted_writes.begin(), confirmed_unlisted_writes.end(), key) != confirmed_unlisted_writes.end())
         return true;
     const auto name = widen(id.name);
-    const auto prompt = L"“" + (name.empty() ? L"未命名鼠标" : name) +
-        L"”为未收录型号，将按通用兼容格式（1–5）写入。\n\n保存或恢复前会备份配置。切换档位会立即生效。确认继续操作这只鼠标吗？";
-    if (ask(L"首次写入未收录鼠标", prompt, {{IDYES, L"继续"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES)
+    const auto prompt = tr(ui::openQuote) + (name.empty() ? tr(ui::unnamedMouse) : name) +
+        tr(ui::confirmUnlistedWriteBody);
+    if (ask(tr(ui::confirmUnlistedWrite), prompt, {{IDYES, tr(ui::continueAction)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) != IDYES)
         return false;
     // 模态窗口仍会分发拔插消息，确认只适用于弹窗时选中的设备。
     if (!base || base->snapshot.identity.unit_id != key.first || base->snapshot.identity.model_id != key.second ||
@@ -1060,8 +1067,8 @@ void Window::save(bool exit) {
     if (stop_preview([this, exit] { save(exit); })) return;
     if (!confirm_unlisted_write()) return;
     const bool switch_mode = base->snapshot.mode != 1;
-    if (switch_mode && ask(L"使用鼠标的板载配置", L"保存会让鼠标切换到板载模式。此后鼠标将使用内置配置。",
-                          {{IDYES, L"切换并保存"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES) return;
+    if (switch_mode && ask(tr(ui::useOnboard), tr(ui::saveSwitchMode),
+                          {{IDYES, tr(ui::switchAndSave)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) != IDYES) return;
     // 模态对话框期间仍可能收到拔插通知，关闭后重新检查基准。
     if (!access_issue().empty()) return;
     auto active_dpi = draft->active_dpi;
@@ -1071,7 +1078,7 @@ void Window::save(bool exit) {
         snapshot.dpi_index < dpi_text.size() && draft->dpi.values[snapshot.dpi_index]) active_dpi = snapshot.dpi_index;
     WriteRequest request{*base, *evidence, draft->patch(sector), active_dpi, {}, switch_mode};
     close_after_save = exit;
-    status_text(L"正在备份、保存并核对设备……");
+    status_text(ui::saving);
     start([this, request = std::move(request)] { return backend.write(request); }, true);
 }
 
@@ -1089,25 +1096,25 @@ void Window::restore() {
     std::filesystem::path path;
     try {
         modal = true;
-        path = select_path(hwnd, false, backup_directory());
+        path = select_path(tr, hwnd, false, backup_directory());
         modal = false;
     } catch (const std::exception& e) {
         modal = false;
-        status_text(L"无法选取备份。 " + widen(e.what()), Tone::warning);
+        status_text(ui::backupPickerFailed + widen(e.what()), Tone::warning);
         return;
     }
     if (path.empty()) return;
     const bool switch_mode = base->snapshot.mode != 1;
-    auto prompt = L"将从“" + path.filename().wstring() + L"”恢复并启用板载配置 " + std::to_wstring(sector) +
-                  L"。程序会先备份设备当前配置。";
-    if (dirty()) prompt += L" 恢复成功后将清除本地草稿。";
-    if (switch_mode) prompt += L" 鼠标将切换到板载模式。";
-    if (ask(L"恢复板载配置", prompt, {{IDYES, L"恢复并启用"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
+    auto prompt = tr(ui::restoreFrom) + path.filename().wstring() + tr(ui::restoreTarget) + std::to_wstring(sector) +
+                  tr(ui::restoreBackUpFirst);
+    if (dirty()) prompt += tr(ui::discardAfterRestore);
+    if (switch_mode) prompt += tr(ui::switchOnRestore);
+    if (ask(tr(ui::restoreProfile), prompt, {{IDYES, tr(ui::restoreAndActivate)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) != IDYES ||
         !confirm_unlisted_write() || !access_issue().empty()) return;
     Patch target;
     target.sector = sector;
     WriteRequest request{*base, *evidence, target, {}, path, switch_mode};
-    status_text(L"正在检查备份并恢复配置……");
+    status_text(ui::restoring);
     start([this, request = std::move(request)] { return backend.write(request); }, true);
 }
 
@@ -1117,7 +1124,7 @@ void Window::discard() {
     if (stop_preview([this] { discard(); })) return;
     const bool follow = fresh && base && selected && active_profile_changed(base->snapshot, devices.at(*selected).snapshot);
     adopt(selected ? selected : devices.empty() ? std::nullopt : std::optional<std::size_t>(0), follow ? 0 : sector);
-    status_text(L"已放弃本地草稿。", Tone::clean);
+    status_text(ui::draftDiscarded, Tone::clean);
     render();
     if (!fresh) read();
 }
@@ -1126,15 +1133,15 @@ void Window::discard() {
 bool Window::abandon(std::wstring_view reason, bool offer_save) {
     if (!dirty()) return true;
     std::vector<std::pair<int, const wchar_t*>> choices;
-    if (offer_save && access_issue().empty() && validation_issue().empty()) choices.emplace_back(IDYES, L"保存后退出");
-    choices.emplace_back(IDNO, L"放弃草稿");
-    choices.emplace_back(IDCANCEL, L"取消");
-    auto description = std::wstring(reason) + L" 当前配置有未保存的修改。";
+    if (offer_save && access_issue().empty() && validation_issue().empty()) choices.emplace_back(IDYES, tr(ui::saveAndExit));
+    choices.emplace_back(IDNO, tr(ui::discard));
+    choices.emplace_back(IDCANCEL, tr(ui::cancel));
+    auto description = std::wstring(reason) + tr(ui::unsavedProfile);
     if (offer_save && choices.size() == 2) {
         const auto issue = access_issue();
         description += L" " + (issue.empty() ? validation_issue() : issue);
     }
-    const auto answer = ask(L"有未保存的草稿", description, choices, IDCANCEL);
+    const auto answer = ask(tr(ui::unsavedDraft), description, choices, IDCANCEL);
     if (answer == IDYES) save(true);
     return answer == IDNO;
 }
@@ -1147,7 +1154,7 @@ void Window::request_close() {
     if (modal) return;
     if (busy && !preview_job) {
         close_pending = true;
-        status_text(L"操作结束后将处理退出请求。");
+        status_text(ui::exitPending);
         return;
     }
     // 从托盘取消退出后也应回到可操作窗口；真正恢复窗口时再核对设备。
@@ -1155,7 +1162,7 @@ void Window::request_close() {
         open();
         if (busy) { close_pending = true; return; }
     }
-    if (abandon(L"退出 LG Hub Lite 前，请处理草稿。", true) &&
+    if (abandon(tr(ui::beforeExit), true) &&
         !stop_preview([this] { DestroyWindow(hwnd); })) DestroyWindow(hwnd);
 }
 
@@ -1169,12 +1176,12 @@ void Window::close_window() {
         const auto choice = DialogBoxParamW(instance, L"CLOSE_DIALOG", hwnd, close_choice_proc,
                                             reinterpret_cast<LPARAM>(&decision));
         modal = false;
-        if (choice == -1) status_text(L"无法打开关闭确认窗口。", Tone::warning);
+        if (choice == -1) status_text(ui::closeDialogFailed, Tone::warning);
         if (choice != IDYES && choice != IDNO) return;
         action = choice == IDYES ? CloseAction::exit : CloseAction::tray;
         if (decision.remember) {
             close_action = action;
-            if (!backend.remember_close(action)) status_text(L"关闭偏好仅在本次运行有效。", Tone::warning);
+            if (!backend.remember_close(action)) status_text(ui::sessionClosePreference, Tone::warning);
         }
     }
     if (action == CloseAction::exit) request_close();
@@ -1193,7 +1200,7 @@ int Window::ask(std::wstring_view title_text, std::wstring_view description,
                                         reinterpret_cast<LPARAM>(&confirmation));
     modal = false;
     if (result == -1) {
-        status_text(L"无法打开确认窗口，操作已取消。", Tone::warning);
+        status_text(ui::confirmDialogFailed, Tone::warning);
         return IDCANCEL;
     }
     return static_cast<int>(result);
@@ -1206,15 +1213,15 @@ void Window::connection_changed() {
     queued_preview.reset();
     next_battery_check = 0;
     if (hidden) { update_tray_tip(); return; }
-    if (!busy) status_text(L"检测到设备连接变化。请重新读取。", Tone::warning);
+    if (!busy) status_text(ui::reloadAfterChange, Tone::warning);
     render();
 }
 
 /** 托盘菜单和悬停提示共用当前设备的有效电量；读数失效时移除旧百分比。 */
 std::wstring Window::tray_tip() const {
     const auto charge = fresh && selected ? devices.at(*selected).battery : std::nullopt;
-    return L"当前电量：" + (charge ? std::to_wstring(charge->percent) +
-        (charge->charging ? L"%（充电中）" : L"%") : std::wstring(L"暂无读数"));
+    return tr(ui::battery) + (charge ? std::to_wstring(charge->percent) +
+        (charge->charging ? tr(ui::chargingTip) : L"%") : std::wstring(tr(ui::batteryUnknown)));
 }
 
 void Window::update_tray_tip() {
@@ -1268,7 +1275,7 @@ void Window::minimize(bool keep_taskbar) {
     if (modal || hidden) return;
     if (stop_preview([this, keep_taskbar] { minimize(keep_taskbar); })) return;
     const bool tray_available = has_tray || add_tray();
-    if (!tray_available) status_text(L"通知区域暂不可用，窗口仍可从任务栏打开。", Tone::warning);
+    if (!tray_available) status_text(ui::trayUnavailable, Tone::warning);
     hidden = tray_available && !keep_taskbar;
     ShowWindow(hwnd, hidden ? SW_HIDE : SW_SHOWMINNOACTIVE);
     // 后台无需保留实物图，重新打开按键页时再加载位图。
@@ -1302,9 +1309,9 @@ void Window::check_update(bool manual) {
         pending_update = std::move(result);
         updates.last_attempt = now;
         backend.remember_update_attempt(now);
-        update_message = L"正在检查 GitHub 上的最新版本…";
+        update_message = ui::checkingRelease;
     } catch (const std::system_error&) {
-        update_message = L"无法启动更新检查，请重试。";
+        update_message = ui::updateStartFailed;
     }
     render();
 }
@@ -1318,10 +1325,10 @@ void Window::finish_update() {
             updates.latest_tag = std::move(result.tag);
             backend.remember_release(updates.latest_tag);
             update_available = newer_release(updates.latest_tag);
-            if (!update_available) update_message = L"未发现新版本。";
+            if (!update_available) update_message = ui::upToDate;
         }
     } catch (const std::exception&) {
-        update_message = L"检查更新失败，请重试。";
+        update_message = ui::updateFailed;
     }
     render();
 }
@@ -1440,12 +1447,12 @@ HMENU Window::create_tray_menu(std::optional<POINT> anchor) const {
     }
 
     std::vector<MenuSpec> entries;
-    entries.push_back({open_item, L"打开主界面", static_cast<UINT>(MFS_ENABLED | MFS_DEFAULT)});
+    entries.push_back({open_item, tr(ui::openEditor), static_cast<UINT>(MFS_ENABLED | MFS_DEFAULT)});
     // 原生主题会将禁用菜单项绘成灰色。此行使用普通正文色，选择时只关闭菜单。
     entries.push_back({battery_item, tray_tip(), static_cast<UINT>(MFS_ENABLED)});
     for (std::uint8_t i = 0; i < dpi_text.size(); ++i) {
         const auto value = settings ? settings->dpi.values[i] : 0;
-        const auto label = L"第" + std::to_wstring(i + 1) + L"档 • " + (value ? std::to_wstring(value) : L"—");
+        const auto label = tr(ui::trayStage) + std::to_wstring(i + 1) + tr(ui::trayStageDivider) + (value ? std::to_wstring(value) : L"—");
         const auto state = static_cast<UINT>((can_switch && value ? MFS_ENABLED : MFS_DISABLED) |
                                              (settings && live->dpi_index == i ? MFS_CHECKED : MFS_UNCHECKED));
         entries.push_back({static_cast<UINT>(dpi_first + i), label, state});
@@ -1458,16 +1465,16 @@ HMENU Window::create_tray_menu(std::optional<POINT> anchor) const {
             const auto state = static_cast<UINT>((can_switch ? MFS_ENABLED : MFS_DISABLED) |
                                                  (active == profile ? MFS_CHECKED : MFS_UNCHECKED));
             sub_entries.push_back({static_cast<UINT>(profile_first + profile),
-                                   L"配置 " + std::to_wstring(profile), state});
+                                   tr(ui::profile) + std::to_wstring(profile), state});
         }
-        if (available.empty()) sub_entries.push_back({0, L"暂无可用配置", static_cast<UINT>(MFS_DISABLED)});
-        if (build_menu(submenu, sub_entries)) entries.push_back({0, L"切换配置", static_cast<UINT>(MFS_ENABLED), submenu});
+        if (available.empty()) sub_entries.push_back({0, tr(ui::noTrayProfiles), static_cast<UINT>(MFS_DISABLED)});
+        if (build_menu(submenu, sub_entries)) entries.push_back({0, tr(ui::switchProfile), static_cast<UINT>(MFS_ENABLED), submenu});
         else {
             DestroyMenu(submenu);
             submenu = nullptr;
         }
     }
-    entries.push_back({exit_item, L"退出软件", static_cast<UINT>(MFS_ENABLED)});
+    entries.push_back({exit_item, tr(ui::exitTray), static_cast<UINT>(MFS_ENABLED)});
 
     if (!build_menu(menu, entries)) {
         // 插入子菜单后由父菜单负责销毁；构建中途失败时，未插入的子菜单仍需单独释放。
@@ -1701,10 +1708,10 @@ void Window::switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dp
     if (modal || (busy && !preview_job) || !base || damaged || !access_issue().empty()) return;
     if (stop_preview([this, target, dpi_slot] { switch_runtime(target, dpi_slot); })) return;
     const bool switch_mode = base->snapshot.mode != 1;
-    if (switch_mode && (dpi_slot || ask(L"使用鼠标的板载配置", L"鼠标将切换到板载模式并启用所选配置。",
-                                      {{IDYES, L"切换配置"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES)) return;
+    if (switch_mode && (dpi_slot || ask(tr(ui::useOnboard), tr(ui::switchOnboard),
+                                      {{IDYES, tr(ui::switchProfile)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) != IDYES)) return;
     if (!confirm_unlisted_write() || !access_issue().empty()) return;
-    status_text(L"正在切换并核对运行设置……");
+    status_text(ui::switching);
     start([this, device = *base, record = *evidence, target, dpi_slot, switch_mode] {
         return RuntimeSelection{backend.switch_runtime(device, record, target, dpi_slot, switch_mode),
                                 !dpi_slot.has_value()};
@@ -1772,6 +1779,16 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         filter.dbcc_classguid = hid_guid;
         device_notice = RegisterDeviceNotificationW(hwnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
         return 0;
+    }
+    case WM_NOTIFY: {
+        auto* info = reinterpret_cast<NMHDR*>(l);
+        if (info && info->code == TTN_GETDISPINFOW) {
+            auto* tip = reinterpret_cast<NMTTDISPINFOW*>(l);
+            const auto target = reinterpret_cast<HWND>(info->idFrom);
+            tip->lpszText = const_cast<wchar_t*>(tr(target == control(settings_id) ? ui::settings : ui::repository));
+            return 0;
+        }
+        break;
     }
     case WM_DEVICECHANGE:
         if ((w == DBT_DEVICEARRIVAL || w == DBT_DEVICEREMOVECOMPLETE) && l) {
@@ -1877,7 +1894,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
         const bool dpi_card_label = label != dpi_labels.end() || state != dpi_states.end();
         const bool panel = child == page_title || child == page_hint || child == mapping_current ||
             child == mapping_preview || child == rate_current || child == modifier_label ||
-            child == close_label || child == settings_notice || child == evidence_label ||
+            child == close_label || child == language_label || child == settings_notice || child == evidence_label ||
             child == evidence_status || child == evidence_directory || child == evidence_help ||
             child == version_label || child == update_status;
         COLORREF text_color = color.text;

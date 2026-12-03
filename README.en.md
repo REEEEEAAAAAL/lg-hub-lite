@@ -25,15 +25,15 @@ LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming 
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/dpi.png" alt="DPI settings showing five sensitivity stages and the active stage" width="740">
+  <img src="docs/images/dpi_en.png" alt="DPI settings showing five sensitivity stages and the active stage" width="740">
 </p>
 <p align="center">
   <sub>DPI settings view (the screenshots show the current Win32 interface with sample device data).</sub>
 </p>
 
+
 <details>
 <summary>More screenshots (button mapping &amp; system tray menu)</summary>
-
 <table>
   <tr>
     <td align="center" width="72%"><b>Primary-Layer Button Mapping</b></td>
@@ -41,13 +41,14 @@ LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming 
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/button-mapping.png" alt="Primary-layer button mapping with a G502 X LIGHTSPEED diagram and binding controls" width="100%">
+      <img src="docs/images/button-mapping_en.png" alt="Primary-layer button mapping with a G502 X LIGHTSPEED diagram and binding controls" width="100%">
     </td>
     <td align="center">
-      <img src="docs/images/tray.png" alt="System tray menu showing the battery level, the active DPI stage, and the profile switcher" width="224">
+      <img src="docs/images/tray_en.png" alt="System tray menu showing the battery level, the active DPI stage, and the profile switcher" width="224">
     </td>
   </tr>
 </table>
+
 
 <p align="center">
   <sub>Hovering over the system tray icon shows the current battery level, and the tray menu supports viewing the current battery level, switching DPI stages, and switching onboard profiles.</sub>
@@ -70,12 +71,14 @@ LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming 
 | G305 LIGHTSPEED | LIGHTSPEED receiver | Pending |
 | G502 Proteus Core, G502 Proteus Spectrum, G502 HERO, G502 X (wired) | USB cable | Pending |
 | G502 LIGHTSPEED, G502 X PLUS, G502 X PLUS Millennium Falcon | USB cable and LIGHTSPEED receiver | Pending |
-| PRO X SUPERLIGHT (first generation, `c094` / `4093`) | USB cable and LIGHTSPEED receiver | An OpenMouse contributor verified DPI writes and readback over the receiver. The mouse retained 1600 DPI after a power cycle. This project tests the captured profile offline. Physical buttons and the wired connection await verification. [Owner's report](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) |
+| PRO X SUPERLIGHT (first generation, `c094` / `4093`) | USB cable and LIGHTSPEED receiver | Pending |
 | G PRO Wireless, G703, G903 HERO | USB cable and LIGHTSPEED receiver | Pending |
 | G604 LIGHTSPEED | LIGHTSPEED receiver | Pending |
-| G102 LIGHTSYNC, G203 LIGHTSYNC (`c092`) | USB cable | OpenMouse verified DPI, polling rate and profile name writes, readback and restoration on a G102. This project tests the captured sectors offline. Physical buttons and power-cycle persistence await verification. [Upstream record](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276) |
+| G102 LIGHTSYNC, G203 LIGHTSYNC (`c092`) | USB cable | Pending |
 
 The G304 and G305 share a device ID. Only the G304 has completed hardware verification for this project. G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSPEED testing covered DPI, native button bindings, four polling rates, persistence after power cycling and restoration from backup. [G502 X LIGHTSPEED hardware results (Chinese)](docs/testing.md#g502-x-lightspeed-实机结果) · [G304 hardware results (Chinese)](docs/testing.md#g304-lightspeed-实机结果)
+
+An OpenMouse contributor verified DPI writes and readback on a first-generation PRO X SUPERLIGHT over its receiver, including 1600 DPI after a power cycle. OpenMouse also verified DPI, polling rate and profile name writes, readback and restoration on a G102. This project uses the public profile data in offline regression tests. [PRO X SUPERLIGHT owner's report](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) · [G102 upstream record](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276)
 
 > [!TIP]
 > If you own a pending model, please share your hardware test results. Read-only diagnostic reports for other Logitech HID++ 2.0 mice are also welcome. See [Contributing](#contributing).
@@ -86,14 +89,14 @@ The G304 and G305 share a device ID. Only the G304 has completed hardware verifi
 
 - **DPI stages**: Configure up to five DPI stages, enable or disable individual slots, and choose a default stage plus a Shift stage when supported. On the ruler, a filled dot marks the active stage and a ring marks the selection, with `stage · DPI` tags elevated by DPI value. Click a stage, drag a marker, or type a value to preview runtime DPI live; discarding the draft restores the previous running DPI.
 - **Polling rate**: Lists supported frequencies and report intervals, letting you compare the saved profile rate, the draft rate, and the live rate shown in the header.
-- **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. Protocol slot `0` is protected. A normal left click may be assigned to another slot, and at least one must remain when saving. The G502 X family uses top and side photos, and the G304/G305 uses a top-view diagram. Classic G502, G102/G203, G703, PRO X SUPERLIGHT, G PRO Wireless, G903 and G604 layouts have interactive top and side illustrations. Select a physical button in either view to see its binding. The slot selector shows each current binding, with physical button names for known layouts and slot numbers for other layouts. Edits preserve untouched secondary-layer and unknown bindings.
-- **Onboard profiles**: View the active profile in the header, choose a profile under **编辑配置** (Profile to edit), copy an existing profile into a free slot, or disable a profile while keeping at least one enabled.
-- **System tray & app settings**: Check the battery level and switch saved profiles or DPI stages from the tray menu while keeping any open draft. The tray tooltip also shows the battery level. Under **应用设置** (App settings), configure window-close behavior (ask every time, hide to tray, exit, or minimize to taskbar with tray icon) and launch at Windows sign-in.
+- **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. Protocol slot `0` is protected. A normal left click may be assigned to another slot, and at least one must remain when saving. The G502 X family uses top and side photos. Classic G502, G102/G203, G304/G305, G703, PRO X SUPERLIGHT, G PRO Wireless, G903 and G604 layouts have interactive top and side illustrations. Select a physical button in either view to see its binding. The slot selector shows each current binding, with physical button names for known layouts and slot numbers for other layouts. Edits preserve untouched secondary-layer and unknown bindings.
+- **Onboard profiles**: View the active profile in the header, choose a profile under **Profile to edit**, copy an existing profile into a free slot, or disable a profile while keeping at least one enabled.
+- **System tray & app settings**: Check the battery level and switch saved profiles or DPI stages from the tray menu while keeping any open draft. The tray tooltip also shows the battery level. Under **App settings**, configure window-close behavior (ask every time, hide to tray, exit, or minimize to taskbar with tray icon) and launch at Windows sign-in.
 
 ### Scope and limitations
 
 - **Platform**: 64-bit Windows 10 and 11 only.
-- **UI language**: The GUI is currently in Simplified Chinese only (key UI labels are noted alongside English names below).
+- **Editor language**: The desktop editor starts in Simplified Chinese. Open the gear in the upper right (**应用设置**), then choose **English** under **语言**, just above the update controls. The change takes effect immediately, keeps your draft, and is remembered for your Windows account. The validation wizard and button guide use the same language when next opened.
 - **Conflicting software**: Close Logitech G HUB, Onboard Memory Manager (OMM), and Logitech Gaming Software before previewing DPI, switching profiles, or saving to the mouse.
 - **Out of scope**: Macros and RGB lighting are not supported. Writable buttons and actions are limited to what your local `validation.txt` covers.
 
@@ -101,11 +104,11 @@ The G304 and G305 share a device ID. Only the G304 has completed hardware verifi
 
 Download and extract the `lg-hub-lite-*-win64.zip` portable package under Assets on the [latest GitHub release page](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `prepare-validation.bat`, `scripts/prepare-validation.ps1`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. To verify the download, replace `<ZIP file path>` in `Get-FileHash -LiteralPath '<ZIP file path>' -Algorithm SHA256` with the path to the downloaded ZIP, run it in PowerShell, and compare the result with the SHA-256 shown next to the ZIP under Assets on the same page.
 
-1. **Connect and read.** Plug in the USB cable or receiver, run `LG Hub Lite.exe` from the portable folder, and select your mouse under **设备连接** (Device connection). If a wireless mouse is asleep, wake it and select **重新读取** (Reload). You can stop here for read-only inspection.
-2. **Enable saving (once per mouse).** If **应用设置** (App settings) in the upper right already shows **已载入，适用于当前鼠标。** (Loaded and matches the current mouse), skip this step; otherwise double-click `prepare-validation.bat` in the portable folder and follow the [guided validation setup](#prepare-a-validation-folder-before-your-first-save).
-3. **Edit and save.** Choose the target profile under **编辑配置** (Profile to edit), adjust settings, and select **保存到鼠标** (Save to mouse). A successful save activates the edited profile and selected DPI stage. If the mouse is in host mode, the app asks for confirmation before switching to onboard mode.
+1. **Connect and read.** Plug in the USB cable or receiver and run `LG Hub Lite.exe` from the portable folder. On first launch, open the gear in the upper right (**应用设置**) and choose **English** under **语言**. Return to the editor and select your mouse under **Device connection**. If a wireless mouse is asleep, wake it and select **Reload**. You can stop here for read-only inspection.
+2. **Enable saving (once per mouse).** If **App settings** in the upper right already shows **Loaded and matches the current mouse.**, skip this step; otherwise double-click `prepare-validation.bat` in the portable folder and follow the [guided validation setup](#prepare-a-validation-folder-before-your-first-save).
+3. **Edit and save.** Choose the target profile under **Profile to edit**, adjust settings, and select **Save to mouse**. A successful save activates the edited profile and selected DPI stage. If the mouse is in host mode, the app asks for confirmation before switching to onboard mode.
 
-In App settings, select **检查更新** (Check for updates), then **查看新版** (View release) to download an available update. Automatic checks run by default only when you open the main window or settings, at most once every 24 hours. You can turn them off in settings.
+In App settings, select **Check for updates**, then **View release** to download an available update. Automatic checks run by default only when you open the main window or settings, at most once every 24 hours. You can turn them off in settings.
 
 ## Device writes and recovery
 
@@ -119,7 +122,7 @@ How a mouse stores settings and numbers its buttons can vary by model and firmwa
    - **Step 1 (first capture)**. Use the USB cable when available. For receiver-only mice such as the G304, connect the receiver and move the mouse to wake it. Press Enter to detect the mouse and save the first snapshot. For a diagnostic-only format, you can keep this single snapshot and finish.
    - **Step 2 (reconnect & compare)**: Switch to the receiver or unplug and reconnect the only available connection, then press Enter; the wizard finds the mouse again, saves the second snapshot, and verifies that both match.
    - **Step 3 (confirm & generate `validation.txt`)**: Verify that the displayed model, DPI stages, and button list match your mouse. Enter `Y` to generate `validation.txt` and automatically unlock all modifiable buttons and mapping actions (slot `0` left click stays protected). Pressing Enter keeps both snapshots and ends the wizard.
-2. **Select the folder in the app.** The wizard copies the folder path to your clipboard when finished. Open `LG Hub Lite.exe`, go to **应用设置** (App settings) in the upper right → **选择验证文件夹** (Choose validation folder), paste (`Ctrl+V`) into the bottom **Folder** field, and confirm. **已载入，适用于当前鼠标。** means setup is complete and remembered automatically.
+2. **Select the folder in the app.** The wizard shows the folder path and tries to copy it to your clipboard. Open `LG Hub Lite.exe`, go to **App settings** in the upper right → **Choose validation folder**, paste or type the path into the bottom **Folder** field, and confirm. **Loaded and matches the current mouse.** means setup is complete and remembered automatically.
 
 <details>
 <summary>Manual PowerShell steps (for troubleshooting or running without the wizard)</summary>
@@ -150,7 +153,7 @@ How a mouse stores settings and numbers its buttons can vary by model and firmwa
    action special 5 0
    ```
 
-4. **Select the folder in the app.** Type `$evidenceDir` in the same PowerShell window and press Enter to see the full path. In LG Hub Lite, open **应用设置** (App settings) in the upper right, click **选择验证文件夹** (Choose validation folder), and select that directory until **已载入，适用于当前鼠标。** appears.
+4. **Select the folder in the app.** Type `$evidenceDir` in the same PowerShell window and press Enter to see the full path. In LG Hub Lite, open **App settings** in the upper right, click **Choose validation folder**, and select that directory until **Loaded and matches the current mouse.** appears.
 
 </details>
 
@@ -160,7 +163,7 @@ Keep captures and backups on your computer. They contain your mouse’s device i
 
 - **When you select Save to mouse, the app makes a backup first.** It rereads the settings, checks for conflicting software or changes made outside the app, and backs up the full configuration to `%LOCALAPPDATA%\LGHubLite\backups`. It checks that it can read the backup before writing to the mouse.
 - **After writing, the app checks what the mouse stored.** It reads the settings back and compares them byte for byte. Once they match, it activates the profile and checks the actual DPI and polling rate.
-- **If the connection drops, select 重新读取 (Reload) first.** Do the same if you see **状态待核实** (Status uncertain). The app waits for you to decide what to do next. To restore an earlier state, choose the target profile under **编辑配置** (Profile to edit), select **恢复备份** (Restore backup), pick an original backup from this mouse, and confirm. [Detailed save and restore steps (Chinese)](docs/testing.md#写入与恢复顺序)
+- **If the connection drops, select Reload first.** Do the same if you see a request to reload and verify the device state. The app waits for you to decide what to do next. To restore an earlier state, choose the target profile under **Profile to edit**, select **Restore backup**, pick an original backup from this mouse, and confirm. [Detailed save and restore steps (Chinese)](docs/testing.md#写入与恢复顺序)
 
 ## Build and test
 
@@ -175,7 +178,7 @@ ctest --test-dir $buildDir --output-on-failure
 
 The build directory contains both `LG Hub Lite.exe` and `lghub-lite-cli.exe` ([CLI usage and offline draft examples (Chinese)](docs/testing.md)). The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). To build a read-only version with device writes and DPI previews disabled, configure with `-DLGH_ENABLE_DEVICE_WRITES=OFF` (for example, in `build-readonly`).
 
-The following command installs `LG Hub Lite.exe`, `lghub-lite-cli.exe`, the guided validation wizard (`prepare-validation.bat` and `scripts/prepare-validation.ps1`), both READMEs, the [project license](LICENSE), the [third-party notices](THIRD_PARTY_NOTICES.md), and the [testing guide](docs/testing.md) into a portable folder. MinGW builds also install runtime notices under `licenses/`.
+The following command installs `LG Hub Lite.exe`, `lghub-lite-cli.exe`, the guided validation wizard (`prepare-validation.bat` and `scripts/prepare-validation.ps1`), both READMEs, the [project license](LICENSE), the [third-party notices](THIRD_PARTY_NOTICES.md), and the [testing guide](docs/testing.md) into a portable folder. The portable READMEs load screenshots online from the matching release tag. MinGW builds also install runtime notices under `licenses/`.
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"

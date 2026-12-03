@@ -68,6 +68,13 @@ struct Backend final : EditorBackend {
     bool fail_settings_write = false;
     unsigned profile_reads = 0, full_reads = 0, battery_reads = 0;
     std::optional<BatteryStatus> charge;
+    Language saved_language = Language::chinese;
+    Language language_preference() override { return saved_language; }
+    bool remember_language(Language value) override {
+        if (fail_settings_write) return false;
+        saved_language = value;
+        return true;
+    }
     CloseAction saved_close = CloseAction::ask;
     std::optional<bool> saved_startup = false;
     UpdateSettings saved_updates{false, 0, {}};
@@ -172,7 +179,7 @@ void read(Window& app, Snapshot snapshot, bool conflict = false) {
 
 /** 全部实物图和插画都须以预乘透明竖图嵌入 EXE。检查资源能由正式绘制路径使用的 Win32 API 加载。 */
 void check_photos() {
-    for (int id = 201; id <= 216; ++id) {
+    for (int id = 201; id <= 218; ++id) {
         const auto photo = static_cast<HBITMAP>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id),
                                                           IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
         BITMAP bitmap{};
@@ -754,6 +761,7 @@ void check_native_controls() {
         {"G PRO Wireless", {0x40, 0x79, 0xc0, 0x88, 0, 0}, 2, 8, Connection::wired, true, 5, L"底部 DPI 键 · ", nullptr},
         {"G703 Wireless Gaming Mouse", {0x40, 0x70, 0xc0, 0x87, 0, 0}, 2, 6, Connection::wired, true, 5, L"顶部 DPI 键 · ", nullptr},
         {"G102 LIGHTSYNC Gaming Mouse", {0xc0, 0x92, 0, 0, 0, 0}, 4, 6, Connection::wired, true, 3, L"后侧键 · ", nullptr},
+        {"G305 LIGHTSPEED", {0x40, 0x74, 0, 0, 0, 0}, 3, 6, Connection::wireless, true, 5, L"顶部 DPI 键 · ", nullptr},
         {"G903 LIGHTSPEED w/ HERO", {0x40, 0x87, 0xc0, 0x91, 0, 0}, 4, 12, Connection::wired, true, 7, L"顶部 DPI- 键 · ", nullptr},
         {"G903 LIGHTSPEED w/ HERO", {0x40, 0x87, 0xc0, 0x91, 0, 0}, 4, 12, Connection::wired, true, 11, L"保留槽位 11（无实体键） · ", nullptr},
         {"G604 LIGHTSPEED", {0x40, 0x85, 0, 0, 0, 0}, 3, 16, Connection::wireless, true, 3, L"拇指键 G4（下排前） · ", nullptr},
@@ -787,6 +795,7 @@ void check_native_controls() {
             switch (item.model_id[1]) {
             case 0x7d: case 0x32: case 0x7f: chassis = {203, 11, {10,62,54}, {5,24,62}}; break;
             case 0x92: chassis = {205, 6, {5,64,83}, {4,42,75}}; break;
+            case 0x74: chassis = {217, 6, {5,61,78}, {4,35,78}}; break;
             case 0x70: chassis = {207, 6, {5,64,83}, {3,51,109}}; break;
             case 0x93: case 0xa9: chassis = {209, 5, {2,64,42}, {3,47,109}}; break;
             case 0x79: chassis = {211, 8, {5,112,193}, {3,47,109}}; break;
@@ -914,34 +923,46 @@ void check_native_controls() {
     g304_proof.verified_buttons = {1, 2, 3, 4, 5};
     complete(app, ReadOutcome{Scan{{target(g304)}, false, {}}, g304_proof, {}});
     SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
-    check(shown(app.mouse_body) && !shown(app.control(top_view_id)) && !shown(app.control(side_view_id)),
-          "G304 mapping page should show a single-view schematic");
-    check(shown(app.control(diagram_first + 3)) && !shown(app.control(diagram_first + 6)) &&
-          caption(app.control(diagram_first + 3)) == L"后侧键" &&
-          caption(app.control(diagram_first + 4)) == L"前侧键" &&
-          caption(app.control(diagram_first + 5)) == L"顶部 DPI 键",
-          "G304 schematic should expose its 6 physical button callouts");
+    check(shown(app.mouse_body) && shown(app.control(top_view_id)) && shown(app.control(side_view_id)),
+          "G304 mapping page should offer both diagram views");
     check(slot_entry(3) == L"后侧键 · 后退", "G304 dropdown should show physical name and binding");
-    const auto g304_callout = app.control(diagram_first + 3);
-    check(hit_center(g304_callout) == g304_callout, "G304 canvas intercepted the callout");
-    SendMessageW(g304_callout, BM_CLICK, 0, 0);
-    check(app.slot == 3 && SendMessageW(app.control(action_id), CB_GETDROPPEDSTATE, 0, 0),
-          "Clicking the G304 callout did not select the slot");
-    SendMessageW(app.control(action_id), CB_SHOWDROPDOWN, FALSE, 0);
-    app.draft->set_binding(3, Action{ActionKind::disabled});
-    app.render();
-    check(slot_entry(3) == L"后侧键 · 后退 · 已改", "Edited G304 slot should display modified marker");
-    {
-        const auto box = bounds(app.mouse_body);
-        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
-        HBITMAP bmp = CreateCompatibleBitmap(sdc, box.right - box.left, box.bottom - box.top);
-        const auto old = SelectObject(mdc, bmp);
-        app.paint_mouse(app.mouse_body, mdc);
-        SelectObject(mdc, old);
-        DeleteObject(bmp);
-        DeleteDC(mdc);
-        ReleaseDC(nullptr, sdc);
-    }
+    // 探针取自 400 × 184 原生画布上可辨认的实体键中心，与生产热点表独立。
+    const auto hit_g304 = [&](int x, int y, unsigned expected) {
+        SetWindowPos(app.mouse_body, nullptr, 0, 0, 400, 184, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SendMessageW(app.mouse_body, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+        check(app.slot == expected && shown(app.control(diagram_first + static_cast<int>(expected))),
+              "G304 image click selected the wrong physical control");
+    };
+    const auto action = app.control(action_id);
+    const auto disable_selected = [&] {
+        check(SendMessageW(action, CB_GETDROPPEDSTATE, 0, 0), "G304 hotspot did not open the binding selector");
+        const auto choice = SendMessageW(action, CB_FINDSTRINGEXACT, -1, reinterpret_cast<LPARAM>(L"禁用"));
+        check(choice != CB_ERR, "Missing G304 test binding");
+        SendMessageW(action, CB_SETCURSEL, static_cast<WPARAM>(choice), 0);
+        SendMessageW(action, CB_SHOWDROPDOWN, FALSE, 0);
+        SendMessageW(app.hwnd, WM_COMMAND, MAKEWPARAM(action_id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(action));
+    };
+    SendMessageW(app.control(top_view_id), BM_CLICK, 0, 0);
+    check(app.mouse_view == MouseView::top && !shown(app.control(diagram_first + 3)) &&
+          !shown(app.control(diagram_first + 4)) && caption(app.control(diagram_first + 5)) == L"顶部 DPI 键",
+          "G304 top view should show the primary buttons, wheel and DPI button");
+    hit_g304(224, 27, 1);
+    hit_g304(175, 27, 0);
+    check(!IsWindowEnabled(action), "G304 primary click must stay protected");
+    hit_g304(199, 37, 2);
+    hit_g304(199, 65, 5);
+    disable_selected();
+    SendMessageW(app.control(side_view_id), BM_CLICK, 0, 0);
+    check(app.mouse_view == MouseView::side && !shown(app.control(diagram_first + 5)) &&
+          caption(app.control(diagram_first + 3)) == L"后侧键" && caption(app.control(diagram_first + 4)) == L"前侧键",
+          "G304 left view should label the two thumb buttons");
+    hit_g304(201, 94, 3);
+    hit_g304(198, 65, 4);
+    hit_g304(201, 94, 3);
+    disable_selected();
+    check(app.draft->buttons.size() == 2 && app.draft->buttons.at(3).kind == ActionKind::disabled &&
+          app.draft->buttons.at(5).kind == ActionKind::disabled && slot_entry(3) == L"后侧键 · 后退 · 已改",
+          "G304 view switch or rebinding changed the wrong slot");
     app.discard();
     complete(app, ReadOutcome{Scan{{target(sample())}, false, {}}, proof(sample()), {}});
     SendMessageW(app.control(rate_tab), BM_CLICK, 0, 0);
@@ -1071,6 +1092,62 @@ void check_native_controls() {
     check(caption(app.evidence_status).find(L"fixture import failure") != std::wstring::npos &&
           caption(app.evidence_directory) == evidence_path.wstring(),
           "The settings page should report failed imports and preserve the previous directory");
+    const auto language = app.control(language_id);
+    const auto choose_language = [&](Language value) {
+        SendMessageW(language, CB_SETCURSEL, static_cast<WPARAM>(value), 0);
+        SendMessageW(app.hwnd, WM_COMMAND, MAKEWPARAM(language_id, CBN_SELENDOK), reinterpret_cast<LPARAM>(language));
+    };
+    check(GetNextDlgTabItem(app.hwnd, evidence_button, FALSE) == language &&
+          GetNextDlgTabItem(app.hwnd, language, FALSE) == check_updates &&
+          bounds(app.evidence_status).bottom <= bounds(language).top &&
+          bounds(language).bottom < bounds(app.version_label).top, "Language selector is out of order");
+    choose_language(Language::english);
+    {
+        const auto dc = GetDC(restore);
+        check(dc != nullptr, "Could not measure the Restore backup button");
+        const auto previous = SelectObject(dc, app.normal_font);
+        const auto label = caption(restore);
+        SIZE text{};
+        const bool measured = GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &text);
+        SelectObject(dc, previous);
+        ReleaseDC(restore, dc);
+        const auto rect = bounds(restore);
+        check(measured && text.cx + 2 * app.scale(3) <= rect.right - rect.left,
+              "English Restore backup label should fit without truncation");
+    }
+    check(backend.saved_language == Language::english && caption(app.page_title) == L"App settings" &&
+          caption(app.language_label) == L"Language" && caption(close) == L"Ask every time" &&
+          caption(check_updates) == L"Check for updates" && fully_visible(automatic),
+          "Changing language should refresh the current controls in place");
+    check(caption(app.update_status) == L"You are up to date." &&
+          caption(app.evidence_status) == L"Could not load the selected validation files. fixture import failure" &&
+          caption(app.evidence_directory) == evidence_path.wstring(),
+          "Cached results should change language and retain paths and raw error details");
+    backend.fail_settings_write = true;
+    choose_language(Language::chinese);
+    check(backend.saved_language == Language::english && caption(language) == L"English" &&
+          caption(app.settings_notice).starts_with(L"Could not save") && fully_visible(automatic),
+          "A failed language change should retain the previous selection and show an error");
+    backend.fail_settings_write = false;
+    check(Window(instance, backend).tr.language == Language::english,
+          "A new editor must load the previously selected language");
+
+    SendMessageW(app.control(settings_back_id), BM_CLICK, 0, 0);
+    check(app.page == Page::rate && caption(app.page_title) == L"Polling rate" &&
+          caption(app.rate_current).find(L"500 Hz") != std::wstring::npos &&
+          caption(app.message).starts_with(L"Unsaved changes") && !IsWindowEnabled(save),
+          "Changing language must preserve the draft and its write restrictions");
+    SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+    check(caption(app.page_title) == L"Primary-layer button mapping" && slot_entry(0).starts_with(L"Left button"),
+          "Physical button names must follow the editor language");
+    SendMessageW(app.control(dpi_tab), BM_CLICK, 0, 0);
+    check(caption(app.dpi_labels[0]) == L"Stage 1" && caption(app.control(dpi_enable_first)) == L"Enable stage 1" &&
+          app.tray_tip().starts_with(L"Battery: "), "DPI and tray controls should use English");
+    SendMessageW(app.control(rate_tab), BM_CLICK, 0, 0);
+    SendMessageW(gear, BM_CLICK, 0, 0);
+    choose_language(Language::chinese);
+    check(caption(app.page_title) == L"应用设置" && caption(language) == L"简体中文" &&
+          app.draft->rate_hz == 500 && !backend.last_write, "Switching back should keep the draft");
     app.importing_evidence = true;
     complete(app, ImportedEvidence{proof(sample()), evidence_path, true});
     check(shown(evidence_button) && caption(evidence_button) == L"更换验证文件夹" &&
@@ -1340,7 +1417,12 @@ int main() {
             Identity id;
             id.model_id = {static_cast<std::uint8_t>(layout.wireless_pid >> 8), static_cast<std::uint8_t>(layout.wireless_pid),
                            static_cast<std::uint8_t>(layout.usb_pid >> 8), static_cast<std::uint8_t>(layout.usb_pid), 0, 0};
-            const auto labels = button_guide_labels(mouse_model(id), static_cast<unsigned>(layout.names.size()));
+            const auto labels = button_guide_labels(mouse_model(id), static_cast<unsigned>(layout.names.size()), {Language::chinese});
+            const auto english = button_guide_labels(mouse_model(id), static_cast<unsigned>(layout.names.size()), {Language::english});
+            check(english.size() == labels.size() &&
+                  std::equal(labels.begin(), labels.end(), english.begin(), [](const auto& zh, const auto& en) {
+                      return zh.id == en.id && zh.caption != en.caption;
+                  }), "Translated physical prompts must retain the IDs used to resume observation logs");
             check(labels.size() == layout.min_buttons && !labels.front().id.starts_with("User button"),
                   "Native guide should name only physical buttons on catalogued mice");
         }

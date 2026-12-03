@@ -17,7 +17,7 @@ inline constexpr std::wstring_view startup_argument = L"--startup";
 struct Scan {
     std::vector<ConnectedDevice> devices;
     bool conflicting_tools = false;
-    std::wstring note;
+    UiMessage note;
 };
 /** 工作线程独占的事务输入。base 来自编辑前读回，restore_from 非空时 patch 只提供目标扇区。 */
 struct WriteRequest {
@@ -47,6 +47,8 @@ struct EditorBackend {
     virtual std::filesystem::path evidence_location() = 0;
     /** 保存文件夹路径供当前 Windows 用户下次运行使用，原始证据仍保留在选定位置。 */
     virtual bool remember_evidence(const std::filesystem::path&) = 0;
+    virtual Language language_preference() = 0;
+    virtual bool remember_language(Language) = 0;
     virtual CloseAction close_preference() = 0;
     virtual bool remember_close(CloseAction) = 0;
     /** 空值表示当前用户的启动项无法读取。 */

@@ -1,6 +1,7 @@
 #pragma once
 #include "lgh/windows.hpp"
 #include "window_theme.hpp"
+#include "ui_text.hpp"
 #include <condition_variable>
 #include <future>
 #include <mutex>
@@ -28,7 +29,7 @@ struct GuideFrame {
 
 struct ButtonLabel { std::string id, caption; };
 /** 日志标识沿用已有记录；实体布局未知时仅提示按用户自己记下的顺序逐键测试。 */
-std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned reported_count);
+std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned reported_count, UiLocale tr);
 
 /**
  * 同一套逐键记录逻辑可由控制台或前台窗口驱动。窗口关闭或失去焦点会取消当前采集。
@@ -54,13 +55,14 @@ class ButtonGuideWindow {
     HFONT heading_font_{};
     void draw_button(const DRAWITEMSTRUCT&) const;
     void apply_scale();
+    UiLocale tr;
     GuideFrame frame_;
     WorkerState worker_state_;
     std::jthread worker_;
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM);
     bool pump();
 public:
-    ButtonGuideWindow();
+    explicit ButtonGuideWindow(UiLocale locale);
     ~ButtonGuideWindow();
     std::string choose(const std::string& step, const std::string& status);
     std::optional<unsigned> observe(HidDevice&, const ButtonInfo&);

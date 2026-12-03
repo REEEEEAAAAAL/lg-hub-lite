@@ -69,12 +69,14 @@ LG Hub Lite 通过原生 HID++ 2.0 协议直接读取和配置兼容罗技游戏
 | G305 LIGHTSPEED | LIGHTSPEED 接收器 | 待验证 |
 | G502 Proteus Core、G502 Proteus Spectrum、G502 HERO、G502 X（有线版） | USB 数据线 | 待验证 |
 | G502 LIGHTSPEED、G502 X PLUS、G502 X PLUS Millennium Falcon | USB 数据线、LIGHTSPEED 接收器 | 待验证 |
-| PRO X SUPERLIGHT（初代，`c094` / `4093`） | USB 数据线、LIGHTSPEED 接收器 | OpenMouse 机主通过接收器验证了 DPI 写入、回读和 1600 DPI 断电保持。本项目已用原始配置页做离线回归，实体按键及有线链路待验证。[机主记录](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) |
+| PRO X SUPERLIGHT（初代，`c094` / `4093`） | USB 数据线、LIGHTSPEED 接收器 | 待验证 |
 | G PRO Wireless、G703、G903 HERO | USB 数据线、LIGHTSPEED 接收器 | 待验证 |
 | G604 LIGHTSPEED | LIGHTSPEED 接收器 | 待验证 |
-| G102 LIGHTSYNC、G203 LIGHTSYNC（`c092`） | USB 数据线 | OpenMouse 在 G102 上验证了 DPI、回报率和配置名的写入、回读与恢复。本项目已用原始扇区做离线回归，实体按键及断电保持待验证。[上游记录](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276) |
+| G102 LIGHTSYNC、G203 LIGHTSYNC（`c092`） | USB 数据线 | 待验证 |
 
 G304 与 G305 共用设备 ID，目前仅 G304 完成本项目的实机验证。G502 HERO 包括使用相同设备 ID 的 SE、K/DA 等版本。G502 X LIGHTSPEED 已实测 DPI、原生按键映射、四档回报率、断电保持和备份恢复。[查看 G502 X LIGHTSPEED 实机记录](docs/testing.md#g502-x-lightspeed-实机结果) · [查看 G304 实机记录](docs/testing.md#g304-lightspeed-实机结果)
+
+OpenMouse 机主通过接收器验证了初代 PRO X SUPERLIGHT 的 DPI 写入、回读和 1600 DPI 断电保持。OpenMouse 还验证了 G102 的 DPI、回报率和配置名写入、回读与恢复。本项目使用公开配置页做离线回归。[PRO X SUPERLIGHT 机主记录](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) · [G102 上游记录](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276)
 
 > [!TIP]
 > 如果你持有表中待验证的型号，欢迎提交实机结果。其他罗技 HID++ 2.0 鼠标也可以提交只读诊断报告，详见[参与贡献](#参与贡献)。
@@ -85,14 +87,14 @@ G304 与 G305 共用设备 ID，目前仅 G304 完成本项目的实机验证。
 
 - **DPI 灵敏度**：最多配置五档 DPI，可单独启用或禁用档位，设置默认档并在设备支持时设置 Shift 档。标尺上的实心点表示当前生效档，外圈表示选中档，「档号 · DPI」标签随数值升高以区分相邻档位。点击标尺、拖动节点或输入数值可实时试用运行 DPI，放弃草稿时恢复原值。
 - **回报率**：列出设备支持的回报率与对应报告间隔，可对照配置中的已存值、草稿值以及窗口顶部显示的实时运行值。
-- **普通层按键映射**：支持鼠标动作、单键、带 8 路左右修饰键（左/右 Ctrl/Shift/Alt/Win）的键盘快捷键、7 种媒体键、DPI/配置切换等原生动作，以及禁用按键。协议槽位 `0` 受保护。普通左键可以位于其他槽位，保存时必须保留至少一个。G502 X 使用俯视和左侧实物图，G304/G305 使用单幅俯视示意图。经典 G502、G102/G203、G703、PRO X SUPERLIGHT、G PRO Wireless、G903 和 G604 提供双视图插画，点图上的实体按键即可选择对应槽位。槽位下拉框显示当前绑定，已知布局显示实体键名，其他布局显示槽位编号。未修改的备用层和未知绑定保持原样。
+- **普通层按键映射**：支持鼠标动作、单键、带 8 路左右修饰键（左/右 Ctrl/Shift/Alt/Win）的键盘快捷键、7 种媒体键、DPI/配置切换等原生动作，以及禁用按键。协议槽位 `0` 受保护。普通左键可以位于其他槽位，保存时必须保留至少一个。G502 X 使用俯视和左侧实物图。经典 G502、G102/G203、G304/G305、G703、PRO X SUPERLIGHT、G PRO Wireless、G903 和 G604 提供双视图插画，点图上的实体按键即可选择对应槽位。槽位下拉框显示当前绑定，已知布局显示实体键名，其他布局显示槽位编号。未修改的备用层和未知绑定保持原样。
 - **板载配置管理**：顶部显示当前生效配置，「编辑配置」用于选择草稿所属配置，支持新增副本到空闲槽位或删除配置（至少保留一份启用）。
 - **系统托盘与常规设置**：右键托盘图标可查看「当前电量」、切换已保存的配置或 DPI 档位，并保留主窗口中尚未保存的草稿。悬停提示也显示电量。点击右上角「应用设置」可配置关闭主窗口行为（每次询问、隐藏到系统托盘、退出程序、最小化到任务栏并保留托盘图标）与登录 Windows 时自动启动。
 
 ### 适用范围与限制
 
 - **系统要求**：仅支持 64 位 Windows 10 / 11。
-- **界面语言**：图形界面当前仅提供简体中文。
+- **界面语言**：桌面编辑器默认使用简体中文。在右上角「应用设置」的版本更新上方，通过「语言」下拉框选择 English 即可切换。程序会保留当前草稿，并记住此 Windows 用户的选择。下次打开验证向导和逐键核对窗口时也会使用所选语言。
 - **软件互斥**：写入、切换配置与试用 DPI 前，须关闭 Logitech G HUB、Onboard Memory Manager（OMM）和 Logitech Gaming Software。
 - **范围边界**：不支持宏编程与灯效（RGB）编辑；可修改的按键和动作以本机 `validation.txt` 记录为准。
 
@@ -118,7 +120,7 @@ G304 与 G305 共用设备 ID，目前仅 G304 完成本项目的实机验证。
    - **第 1 步（读取快照）**：有数据线的型号先用 USB 连接。G304 等仅接收器型号通过接收器连接并移动唤醒。按回车，脚本自动识别鼠标并保存第 1 份快照。若格式仅支持诊断，可选择保存这一份快照后结束。
    - **第 2 步（重连比对）**：按提示换用接收器或重新拔插当前连接，按回车，脚本会自动搜索鼠标、保存第 2 份快照并完成比对。
    - **第 3 步（确认鼠标并生成 `validation.txt`）**：核对显示的型号、DPI 档位与按键列表是否符合你的鼠标。确认后输入 `Y` 即生成验证文件并自动解锁全部可改按键与功能（0 号左键受保护）；直接回车会保留快照并退出。
-2. **在程序里选择验证文件夹。** 脚本结束时会自动把文件夹路径复制到剪贴板。打开 `LG Hub Lite.exe`，点击右上角「应用设置」→「选择验证文件夹」，在弹窗底部「文件夹」框按 `Ctrl+V` 粘贴并确认。看到 **「已载入，适用于当前鼠标。」** 即完成，程序会记住路径。
+2. **在程序里选择验证文件夹。** 向导会显示文件夹路径并尝试复制到剪贴板。打开 `LG Hub Lite.exe`，点击右上角「应用设置」→「选择验证文件夹」，在弹窗底部「文件夹」框粘贴或输入该路径并确认。看到 **「已载入，适用于当前鼠标。」** 即完成，程序会记住路径。
 
 <details>
 <summary>手动在 PowerShell 中分步操作（适合排查问题或不用脚本时）</summary>
@@ -174,7 +176,7 @@ ctest --test-dir $buildDir --output-on-failure
 
 构建目录中会生成 `LG Hub Lite.exe` 和命令行工具 `lghub-lite-cli.exe`（[CLI 用法与离线草稿示例](docs/testing.md)）。默认构建启用设备写入（`LGH_ENABLE_DEVICE_WRITES=ON`）。若需构建禁止设备写入与 DPI 试用的纯只读版本，可在配置阶段传入 `-DLGH_ENABLE_DEVICE_WRITES=OFF`（例如输出到 `build-readonly`）。
 
-执行以下命令将 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、一键验证脚本（`prepare-validation.bat`、`scripts/prepare-validation.ps1`）、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和[验证指南](docs/testing.md)整理到便携目录。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。
+执行以下命令将 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、一键验证脚本（`prepare-validation.bat`、`scripts/prepare-validation.ps1`）、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和[验证指南](docs/testing.md)整理到便携目录。便携版 README 从对应的发布标签在线加载截图。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"

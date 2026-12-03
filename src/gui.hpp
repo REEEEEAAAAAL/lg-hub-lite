@@ -23,16 +23,16 @@ enum Id {
     device_id = 100, profile_id, evidence_id, reload_id, save_id, restore_id, discard_id,
     dpi_tab, mapping_tab, rate_tab, default_id, shift_id, activate_id, slot_id, action_id,
     top_view_id, side_view_id, settings_id, settings_back_id, close_action_id, startup_id,
-    check_update_id, repository_id, release_id, auto_update_id,
+    check_update_id, repository_id, release_id, auto_update_id, language_id,
     dpi_value_first = 130, dpi_enable_first = 140, diagram_first = 150, modifier_first = 170, rate_first = 190
 };
 enum class Page { dpi, mapping, rate };
 enum class MouseView { top, side };
 // clean 是针对干净草稿的完成提示，发生下一次编辑时由未保存提示替代。
-enum class Tone { normal, ok, warning, clean };
+enum class Tone { normal, ok, warning, clean, preview_mismatch };
 enum class ButtonRole { normal, primary, danger };
 struct Failure { std::wstring message; std::optional<Errc> code; };
-struct ReadOutcome { Scan scan; std::optional<Evidence> evidence; std::wstring evidence_note; };
+struct ReadOutcome { Scan scan; std::optional<Evidence> evidence; UiMessage evidence_note; };
 struct ImportedEvidence { Evidence evidence; std::filesystem::path path; bool remembered; };
 struct DpiPreview {
     std::uint16_t value;
@@ -68,6 +68,7 @@ struct Window {
     HWND hwnd = nullptr;
     HINSTANCE instance;
     EditorBackend& backend;
+    UiLocale tr;
     UINT dpi = 96, open_message = 0, taskbar_created = 0;
     HDEVNOTIFY device_notice = nullptr;
     bool hidden = false, has_tray = false, modal = false;
@@ -79,11 +80,11 @@ struct Window {
     CloseAction close_action = CloseAction::ask;
     bool showing_settings = false;
     std::optional<bool> startup_enabled;
-    std::wstring settings_error;
+    UiMessage settings_error;
     UpdateSettings updates;
     ReleaseResult (*lookup_release)();
     std::future<ReleaseResult> pending_update;
-    std::wstring update_message;
+    UiMessage update_message;
     bool update_available = false;
     unsigned connection_epoch = 0, job_epoch = 0;
     std::thread worker;
@@ -93,9 +94,9 @@ struct Window {
     std::optional<ConnectedDevice> base;
     std::optional<Evidence> evidence;
     std::filesystem::path evidence_path;
-    std::wstring evidence_note;
+    UiMessage evidence_note;
     bool importing_evidence = false;
-    std::wstring evidence_import_error;
+    UiMessage evidence_import_error;
     std::vector<std::pair<Bytes, Bytes>> confirmed_unlisted_writes;
     std::function<int(std::wstring_view, std::wstring_view)> confirm_override;
     std::optional<std::uint16_t> damaged;
@@ -106,7 +107,7 @@ struct Window {
     unsigned slot = 0;
     Page page = Page::dpi;
     MouseView mouse_view = MouseView::top;
-    std::wstring status;
+    UiMessage status;
     Tone tone = Tone::normal;
     bool status_warning = false;
 
@@ -115,10 +116,11 @@ struct Window {
     std::array<HWND, 220> controls{};
     HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
-         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, settings_notice{},
+         mapping_current{}, mapping_preview{}, rate_current{}, modifier_label{}, close_label{}, language_label{}, settings_notice{},
          evidence_label{}, evidence_help{}, evidence_status{}, evidence_directory{}, version_label{}, update_status{};
     std::array<HWND, 5> dpi_labels{}, dpi_states{}, dpi_fields{};
     std::vector<HWND> fonts;
+    std::vector<std::pair<HWND, UiText>> localized_controls;
     HFONT normal_font{}, small_font{}, title_font{}, heading_font{}, strong_font{};
     HWND hovered{};
     bool show_combo_focus = false;
@@ -163,12 +165,13 @@ struct Window {
     bool rendering = false;
 
     explicit Window(HINSTANCE module, EditorBackend& source, ReleaseResult (*lookup)() = check_github_release)
-        : instance(module), backend(source), updates(source.update_settings()), lookup_release(lookup),
+        : instance(module), backend(source), tr{source.language_preference()}, updates(source.update_settings()), lookup_release(lookup),
           update_available(newer_release(updates.latest_tag)) {}
     ~Window();
     LRESULT dispatch(UINT, WPARAM, LPARAM);
     void create_view();
     void set_fonts();
+    void apply_language();
     void theme();
     void layout_view();
     void paint_background(HDC) const;
@@ -226,7 +229,7 @@ struct Window {
     void close_window();
     void request_close();
     bool abandon(std::wstring_view reason, bool offer_save = false);
-    void status_text(std::wstring text, Tone style = Tone::normal);
+    void status_text(UiMessage text, Tone style = Tone::normal);
     void connection_changed();
     bool dirty() const;
     bool matches_latest() const;

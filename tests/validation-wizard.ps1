@@ -101,6 +101,12 @@ try {
     $expectedJoined = $expectedUnlock -join '|'
 
     foreach ($scenario in 'no-confirmation','same-model','wireless-buttons','retry','diagnostic','receiver-only','unlisted-dual') {
+        # 同一组写入许可断言同时覆盖两种向导语言。
+        $script:WizardLanguage = [int]($scenario -in 'wireless-buttons','unlisted-dual')
+        if ($script:WizardLanguage -eq 1) {
+            Assert-True ((Get-WizardText 'model' 'G502') -eq 'Mouse: G502') 'English prompt lost its mouse name'
+            Assert-True ((ConvertFrom-BindingDescription 'mouse mask 1').Label -eq 'Left click') 'English binding label missing'
+        }
         $EvidenceBase = Join-Path $work $scenario
         $script:compareCount = 0
         $inputs = switch ($scenario) {

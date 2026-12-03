@@ -1,4 +1,5 @@
 #include "updates.hpp"
+#include "gui_strings.hpp"
 #include <array>
 #include <limits>
 #include <optional>
@@ -44,7 +45,7 @@ bool newer_release(std::wstring_view tag) {
 }
 
 ReleaseResult check_github_release() {
-    const ReleaseResult offline{{}, L"无法连接 GitHub，请检查网络后重试。"};
+    const ReleaseResult offline{{}, ui::offline};
     HttpHandle session{WinHttpOpen(L"LG Hub Lite/" LGH_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 5000, 5000, 5000, 8000)) return offline;
@@ -60,7 +61,7 @@ ReleaseResult check_github_release() {
     if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              nullptr, &status, &bytes, nullptr)) return offline;
     if (status != 302 && status != 301 && status != 307 && status != 308)
-        return {{}, L"无法读取 GitHub 发布信息（HTTP " + std::to_wstring(status) + L"）。"};
+        return {{}, ui::httpFailed + std::to_wstring(status) + ui::httpEnd};
     wchar_t location[512]{};
     bytes = sizeof(location);
     const auto prefix = std::wstring(repository_url) + L"/releases/tag/";
@@ -71,6 +72,6 @@ ReleaseResult check_github_release() {
             if (version_number(tag)) return {std::wstring(tag), {}};
         }
     }
-    return {{}, L"无法识别发布版本，请前往 GitHub 仓库查看。"};
+    return {{}, ui::unknownRelease};
 }
 }

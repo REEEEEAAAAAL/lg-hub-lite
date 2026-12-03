@@ -1,10 +1,11 @@
 #include "gui_backend.hpp"
+#include "gui_strings.hpp"
+#include "language_preference.hpp"
 #include <algorithm>
 #include <system_error>
 
 namespace lgh::gui {
 namespace {
-constexpr auto registry_key = L"Software\\LGHubLite";
 constexpr auto evidence_value = L"EvidenceFolder";
 constexpr auto close_value = L"CloseAction";
 constexpr auto run_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -50,9 +51,9 @@ public:
             }
         }
         if (result.devices.empty()) {
-            result.note = found_interface ? L"鼠标暂不可用。移动鼠标唤醒，或接好 USB 数据线，再重新读取。"
-                                          : L"未找到支持的罗技鼠标。插入接收器或连接 USB 数据线后重新读取。";
-            if (!error.empty()) result.note += L" " + error;
+            result.note = found_interface ? ui::wakeMouse
+                                          : ui::connectMouse;
+            if (!error.empty()) result.note = result.note + L" " + error;
         }
         result.conflicting_tools = conflicting_tools_running();
         return result;
@@ -135,21 +136,23 @@ public:
     /** 读取上次选择的本机目录。路径不可用时界面仍能打开并重新选取证据。 */
     std::filesystem::path evidence_location() override {
         DWORD size = 0;
-        if (RegGetValueW(HKEY_CURRENT_USER, registry_key, evidence_value, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
+        if (RegGetValueW(HKEY_CURRENT_USER, app_settings_key, evidence_value, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
             size < sizeof(wchar_t) || size > 65536) return {};
         std::wstring path(size / sizeof(wchar_t), L'\0');
-        if (RegGetValueW(HKEY_CURRENT_USER, registry_key, evidence_value, RRF_RT_REG_SZ, nullptr, path.data(), &size) != ERROR_SUCCESS) return {};
+        if (RegGetValueW(HKEY_CURRENT_USER, app_settings_key, evidence_value, RRF_RT_REG_SZ, nullptr, path.data(), &size) != ERROR_SUCCESS) return {};
         path.resize(wcslen(path.c_str()));
         return path;
     }
     /** 只记录当前用户选择的本机路径。写入失败时该路径仍可用于本次运行。 */
     bool remember_evidence(const std::filesystem::path& path) override {
         const auto bytes = static_cast<DWORD>((path.native().size() + 1) * sizeof(wchar_t));
-        return RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, evidence_value, REG_SZ, path.c_str(), bytes) == ERROR_SUCCESS;
+        return RegSetKeyValueW(HKEY_CURRENT_USER, app_settings_key, evidence_value, REG_SZ, path.c_str(), bytes) == ERROR_SUCCESS;
     }
+    Language language_preference() override { return preferred_language(); }
+    bool remember_language(Language language) override { return save_language_preference(language); }
     CloseAction close_preference() override {
         DWORD value = 0, size = sizeof(value);
-        if (RegGetValueW(HKEY_CURRENT_USER, registry_key, close_value, RRF_RT_REG_DWORD,
+        if (RegGetValueW(HKEY_CURRENT_USER, app_settings_key, close_value, RRF_RT_REG_DWORD,
                          nullptr, &value, &size) != ERROR_SUCCESS) return CloseAction::ask;
         const auto action = static_cast<CloseAction>(value);
         return action == CloseAction::exit || action == CloseAction::tray || action == CloseAction::taskbar_and_tray ?
@@ -157,7 +160,7 @@ public:
     }
     bool remember_close(CloseAction action) override {
         const auto value = static_cast<DWORD>(action);
-        return RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, close_value, REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
+        return RegSetKeyValueW(HKEY_CURRENT_USER, app_settings_key, close_value, REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
     }
     std::optional<bool> startup_enabled() override {
         DWORD size = 0;
@@ -191,31 +194,31 @@ public:
     UpdateSettings update_settings() override {
         UpdateSettings settings;
         DWORD enabled = 1, bytes = sizeof(enabled);
-        const auto status = RegGetValueW(HKEY_CURRENT_USER, registry_key, L"AutomaticUpdateChecks",
+        const auto status = RegGetValueW(HKEY_CURRENT_USER, app_settings_key, L"AutomaticUpdateChecks",
                                          RRF_RT_REG_DWORD, nullptr, &enabled, &bytes);
         settings.automatic = status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND ||
                              (status == ERROR_SUCCESS && enabled != 0);
         bytes = sizeof(settings.last_attempt);
-        RegGetValueW(HKEY_CURRENT_USER, registry_key, L"LastUpdateAttempt", RRF_RT_REG_QWORD | RRF_ZEROONFAILURE,
+        RegGetValueW(HKEY_CURRENT_USER, app_settings_key, L"LastUpdateAttempt", RRF_RT_REG_QWORD | RRF_ZEROONFAILURE,
                      nullptr, &settings.last_attempt, &bytes);
         wchar_t tag[64]{};
         bytes = sizeof(tag);
-        if (RegGetValueW(HKEY_CURRENT_USER, registry_key, L"LatestReleaseTag", RRF_RT_REG_SZ,
+        if (RegGetValueW(HKEY_CURRENT_USER, app_settings_key, L"LatestReleaseTag", RRF_RT_REG_SZ,
                          nullptr, tag, &bytes) == ERROR_SUCCESS) settings.latest_tag = tag;
         return settings;
     }
     bool set_automatic_updates(bool enabled) override {
         const DWORD value = enabled;
-        return RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"AutomaticUpdateChecks",
+        return RegSetKeyValueW(HKEY_CURRENT_USER, app_settings_key, L"AutomaticUpdateChecks",
                                REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
     }
     // 缓存仅用于跨启动限频和保留新版提示；当前会话始终使用内存中的检查结果。
     void remember_update_attempt(std::int64_t timestamp) override {
-        RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"LastUpdateAttempt", REG_QWORD, &timestamp, sizeof(timestamp));
+        RegSetKeyValueW(HKEY_CURRENT_USER, app_settings_key, L"LastUpdateAttempt", REG_QWORD, &timestamp, sizeof(timestamp));
     }
     void remember_release(const std::wstring& tag) override {
         const auto bytes = static_cast<DWORD>((tag.size() + 1) * sizeof(wchar_t));
-        RegSetKeyValueW(HKEY_CURRENT_USER, registry_key, L"LatestReleaseTag", REG_SZ, tag.c_str(), bytes);
+        RegSetKeyValueW(HKEY_CURRENT_USER, app_settings_key, L"LatestReleaseTag", REG_SZ, tag.c_str(), bytes);
     }
 };
 }

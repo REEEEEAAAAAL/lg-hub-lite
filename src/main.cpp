@@ -1,4 +1,7 @@
 #include "guide_window.hpp"
+#include "guide_strings.hpp"
+#include "language_preference.hpp"
+
 #include <algorithm>
 #include <iostream>
 #include <iomanip>
@@ -9,6 +12,7 @@
 #include <sstream>
 #include <windows.h>
 
+namespace guide = lgh::guide;
 namespace {
 std::atomic_bool console_cancelled{false};
 BOOL WINAPI cancel_button_wait(DWORD event) {
@@ -83,7 +87,8 @@ std::string redact_unit_id(std::string text, const lgh::Bytes& unit) {
 }
 /** 导出已剥离 unit_id 序列号的 Markdown 设备适配报告，可直接用于提报新鼠标。 */
 void write_contribution_report(const lgh::Snapshot& s, const std::optional<std::filesystem::path>& buttons_log, std::ostream& out) {
-    out << "# LG Hub Lite 设备适配报告（已自动脱敏，不含 unit_id）\n\n"
+    const lgh::UiLocale tr{lgh::preferred_language()};
+    out << tr(guide::reportTitle)
         << "- Device: `" << s.identity.name << "`\n"
         << "- Model ID slots (0x0003):";
     if (s.identity.model_id.size() == 6) {
@@ -97,13 +102,13 @@ void write_contribution_report(const lgh::Snapshot& s, const std::optional<std::
     out << '\n';
     if (const auto links = lgh::link_support(s.identity))
         out << "- Inferred link support: `" << link_support_text(*links) << "`\n";
-    out << "\n## 设备与板载摘要\n\n```text\n";
+    out << tr(guide::reportSummary);
     print(s, out);
     out << "```\n";
     if (buttons_log) {
         std::ifstream file(*buttons_log);
         lgh::require(file.good(), "Cannot read button observation log");
-        out << "\n## 逐键信号观测 (0x8110)\n\n```text\n";
+        out << tr(guide::reportSignals);
         std::string line;
         unsigned count = 0;
         while (std::getline(file, line)) {
@@ -182,7 +187,8 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if((argc==5 || argc==6) && (command == L"verify-buttons" || command == L"verify-buttons-gui")) {
-            SetConsoleTitleW(L"LG Hub Lite - 鼠标逐键核对");
+            const lgh::UiLocale tr{lgh::preferred_language()};
+            SetConsoleTitleW(tr(guide::consoleTitle));
             const std::filesystem::path log_path(argv[4]);
             lgh::require(!std::filesystem::exists(log_path),"Observation log already exists");
             auto collections=lgh::enumerate_hid(); auto collection=number(argv[2]), index=number(argv[3]);
@@ -190,10 +196,10 @@ int wmain(int argc, wchar_t** argv) {
             lgh::HidDevice device(collections[collection],static_cast<std::uint8_t>(index));
             const auto info=device.button_info();
             const auto* model = device.button_model();
-            const auto labels = lgh::button_guide_labels(model, info.count);
+            const auto labels = lgh::button_guide_labels(model, info.count, tr);
             const auto total = std::to_string(labels.size());
             if (lgh::live_writes_enabled())
-                lgh::require(!device.conflicts_running(), "请先退出 G HUB / Onboard Memory Manager 再检测按键。", lgh::Errc::conflict);
+                lgh::require(!device.conflicts_running(), tr(guide::closeTools), lgh::Errc::conflict);
             std::set<unsigned> observed;
             std::map<std::string,unsigned> previous;
             if(argc==6) {
@@ -221,26 +227,26 @@ int wmain(int argc, wchar_t** argv) {
             for(const auto& [label,bit]:previous) log << "OBSERVED spy-bit=" << bit << " physical=" << label << '\n';
             log << std::flush;
             std::unique_ptr<lgh::ButtonGuideWindow> window;
-            if (command == L"verify-buttons-gui") window = std::make_unique<lgh::ButtonGuideWindow>();
-            const std::string mode = lgh::live_writes_enabled() ? "只检测按键按下信号，不会修改鼠标配置。" :
-                "纯只读版仅接收已开启的报告。若没有事件，请使用标准版便携包。";
-            std::string status = previous.empty() ? mode : mode + " 已保留 " + std::to_string(previous.size()) + " 项。";
-            const std::string model_name = model ? std::string(model->name) : "鼠标";
+            if (command == L"verify-buttons-gui") window = std::make_unique<lgh::ButtonGuideWindow>(tr);
+            const std::string mode = lgh::live_writes_enabled() ? tr(guide::signalsOnly) :
+                tr(guide::passiveOnly);
+            std::string status = previous.empty() ? mode : mode + tr(guide::retained) + std::to_string(previous.size()) + tr(guide::entries);
+            const std::string model_name = model ? std::string(model->name) : tr(guide::mouse);
             auto completed = previous.size();
             bool finish = false;
             for (std::size_t step = 0; !finish && step < labels.size(); ++step) {
                 const auto& label = labels[step];
                 if (previous.contains(label.id)) continue;
-                const auto title = model_name + "　第 " + std::to_string(step+1) + "/" + total + " 步：" + label.caption;
+                const auto title = model_name + tr(guide::step) + std::to_string(step+1) + "/" + total + tr(guide::stepLabel) + label.caption;
                 for (;;) {
                     std::string answer;
                     if (window) answer = window->choose(title, status);
                     else {
-                        std::cout << status << "\n\n" << title << "\n准备好后按回车开始（1=跳过，2=结束）：" << std::flush;
+                        std::cout << status << "\n\n" << title << tr(guide::ready) << std::flush;
                         if (!std::getline(std::cin, answer)) answer = "2";
                     }
                     if (answer == "2") { finish = true; break; }
-                    if (answer == "1") { log << "UNOBSERVED " << label.id << '\n' << std::flush; status = "已跳过上一项。"; break; }
+                    if (answer == "1") { log << "UNOBSERVED " << label.id << '\n' << std::flush; status = tr(guide::skipped); break; }
                     if (!answer.empty()) continue;
                     try {
                         std::optional<unsigned> bit;
@@ -248,36 +254,36 @@ int wmain(int argc, wchar_t** argv) {
                         else {
                             ConsoleButtonWait wait;
                             bit = device.observe_button(info, 30, [&] {
-                                std::cout << "现在请按下并松开：" << label.caption << '\n' << std::flush;
+                                std::cout << tr(guide::press) << label.caption << '\n' << std::flush;
                             }, console_cancelled);
                         }
                         if (!bit) {
-                            status = "30 秒内没有收到完整的按下和松开。请移动鼠标唤醒后重试，或跳过此键。";
+                            status = tr(guide::noSignal);
                             if (!lgh::live_writes_enabled()) status += mode;
                             continue;
                         }
-                        if (!observed.insert(*bit).second) { status = "这个按键已经记录过，请核对按键位置后重试。"; continue; }
+                        if (!observed.insert(*bit).second) { status = tr(guide::duplicate); continue; }
                         log << "OBSERVED spy-bit=" << *bit << " physical=" << label.id << '\n' << std::flush;
                         lgh::require(log.good(), "Cannot persist observation log");
-                        status = "已记录" + label.caption + "，原始位索引 " + std::to_string(*bit) + "。";
+                        status = tr(guide::recorded) + label.caption + tr(guide::bit) + std::to_string(*bit) + tr(guide::period);
                         ++completed;
                         break;
                     } catch (const lgh::Error& e) {
                         if (e.code == lgh::Errc::cancelled) {
                             if (!window) { finish = true; break; }
-                            status = "本次检测已取消。请保持窗口在前台，再开始检测。";
+                            status = tr(guide::cancelled);
                         } else if (e.code == lgh::Errc::conflict)
-                            status = "检测到多个按键。请松开所有按键后重试。";
+                            status = tr(guide::multiple);
                         else throw;
                     }
                 }
             }
             log << "END observed=" << completed << "/" << total << "; onboard-slot acceptance remains separate.\n" << std::flush;
             lgh::require(log.good(), "Cannot finalize observation log");
-            const auto summary = "本轮已记录 " + std::to_string(completed) + "/" + total + " 个按键。";
+            const auto summary = tr(guide::total) + std::to_string(completed) + "/" + total + tr(guide::buttons);
             if (window) window->finish(status + "\r\n\r\n" + summary);
             else {
-                std::cout << status << "\n" << summary << "按回车结束。\n" << std::flush;
+                std::cout << status << "\n" << summary << tr(guide::pressToClose) << std::flush;
                 std::string close; if (!finish) std::getline(std::cin, close);
             }
             return completed == labels.size() ? 0 : 1;

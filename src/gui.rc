@@ -21,6 +21,8 @@
 214 BITMAP "assets/g903-left.bmp"
 215 BITMAP "assets/g604-top.bmp"
 216 BITMAP "assets/g604-left.bmp"
+217 BITMAP "assets/g304-top.bmp"
+218 BITMAP "assets/g304-left.bmp"
 
 CLOSE_DIALOG DIALOGEX 0, 0, 232, 98
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN

@@ -1,4 +1,5 @@
 #include "guide_window.hpp"
+#include "guide_strings.hpp"
 #include <algorithm>
 #include <bit>
 
@@ -131,9 +132,9 @@ void GuideFrame::dispatch(MSG& message) const {
     }
 }
 
-ButtonGuideWindow::ButtonGuideWindow()
-    : frame_(L"LGHubLiteButtonGuide", L"LG Hub Lite — 鼠标逐键核对", procedure, this,
-             {L"开始检测", L"跳过此键", nullptr, L"结束"}, 640, 286) {
+ButtonGuideWindow::ButtonGuideWindow(UiLocale locale)
+    : tr(locale), frame_(L"LGHubLiteButtonGuide", tr(guide::buttonGuide), procedure, this,
+             {tr(guide::start), tr(guide::skip), nullptr, tr(guide::finish)}, 640, 286) {
     palette_ = gui::apply_window_theme(frame_.window);
     heading_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                                0, 0, 1, 1, frame_.window, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -304,7 +305,7 @@ LRESULT CALLBACK ButtonGuideWindow::procedure(HWND window, UINT message, WPARAM 
     case guide_ready:
         if (GetForegroundWindow() != window) self->cancelled_ = true;
         if (!self->cancelled_) {
-            SetWindowTextW(self->frame_.text, L"现在请在本窗口内按下并松开上方提示的鼠标按键。\r\n（检测期间请不要切换到其他窗口）");
+            SetWindowTextW(self->frame_.text, self->tr(guide::pressNow));
             UpdateWindow(self->frame_.text);
         }
         return 0;
@@ -327,7 +328,7 @@ std::string ButtonGuideWindow::choose(const std::string& step, const std::string
     choice_ = Choice::waiting;
     cancelled_ = false;
     SetWindowTextW(heading_, wide(step).c_str());
-    const auto body = L"点击“开始检测”，看到提示后再按下对应的鼠标按键（每次等待 30 秒）。\r\n\r\n" + wide(status);
+    const auto body = tr(guide::startHint) + wide(status);
     SetWindowTextW(frame_.text, body.c_str());
     for (auto button : frame_.buttons) if (button) EnableWindow(button, TRUE);
     SetFocus(frame_.buttons.front());
@@ -338,7 +339,7 @@ std::optional<unsigned> ButtonGuideWindow::observe(HidDevice& device, const Butt
     if (GetForegroundWindow() != frame_.window) throw Error(Errc::cancelled, "Guide is not in the foreground");
     listening_ = true;
     for (auto button : frame_.buttons) if (button) EnableWindow(button, FALSE);
-    SetWindowTextW(frame_.text, L"正在准备目标鼠标，请稍候……");
+    SetWindowTextW(frame_.text, tr(guide::preparing));
     // HID 接收可等待 30 秒；界面线程继续处理关闭和失焦，持久工作线程完成报告后再通知唤醒。
     std::future<std::optional<unsigned>> result;
     {
@@ -369,7 +370,7 @@ std::optional<unsigned> ButtonGuideWindow::observe(HidDevice& device, const Butt
 void ButtonGuideWindow::finish(const std::string& status) {
     if (choice_ == Choice::finish) return;
     choice_ = Choice::waiting;
-    SetWindowTextW(heading_, L"本轮检测结束");
+    SetWindowTextW(heading_, tr(guide::finished));
     SetWindowTextW(frame_.text, wide(status).c_str());
     EnableWindow(frame_.buttons[0], FALSE);
     EnableWindow(frame_.buttons[1], FALSE);

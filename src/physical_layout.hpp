@@ -1,52 +1,53 @@
 #pragma once
+#include "gui_strings.hpp"
 #include "lgh/core.hpp"
 
 namespace lgh {
-inline constexpr auto g502x_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"侧面后退键", L"侧面 DPI Shift 键", L"侧面前进键",
-    L"滚轮左倾", L"滚轮右倾", L"顶部配置键", L"上方音量键", L"下方音量键"
+inline constexpr auto g502x_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::sideBack, ui::sideShift, ui::sideForward,
+    ui::tiltLeft, ui::tiltRight, ui::profileButton, ui::upperVolume, ui::lowerVolume
 });
-inline constexpr auto g502x_stock_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"侧面后退键 (G4)", L"侧面 DPI Shift 键", L"侧面前进键 (G5)",
-    L"滚轮左倾", L"滚轮右倾", L"顶部配置键 (G9)", L"左键旁上键 (G8)", L"左键旁下键 (G7)"
+inline constexpr auto g502x_stock_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::sideBackG4, ui::sideShift, ui::sideForwardG5,
+    ui::tiltLeft, ui::tiltRight, ui::profileG9, ui::upperLeftG8, ui::lowerLeftG7
 });
 // 初代至 LIGHTSPEED 老款 G502 与 G502 X 在 0x8100 槽位 4–10 上排列顺序不同，按硬件定义单独区分。
-inline constexpr auto g502_legacy_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"侧面后退键 (G4)", L"侧面前进键 (G5)", L"侧面狙击键 (DPI Shift)",
-    L"左键旁下键 (G7)", L"左键旁上键 (G8)", L"顶部配置键 (G9)", L"滚轮右倾", L"滚轮左倾"
+inline constexpr auto g502_legacy_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::sideBackG4, ui::sideForwardG5, ui::sniper,
+    ui::lowerLeftG7, ui::upperLeftG8, ui::profileG9, ui::tiltRight, ui::tiltLeft
 });
-inline constexpr auto six_btn_top_dpi_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"后侧键", L"前侧键", L"顶部 DPI 键"
+inline constexpr auto six_btn_top_dpi_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::rearSide, ui::frontSide, ui::topDpi
 });
-inline constexpr auto gpx_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"后侧键", L"前侧键"
+inline constexpr auto gpx_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::rearSide, ui::frontSide
 });
-inline constexpr auto gpw_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"左侧后侧键", L"左侧前侧键", L"底部 DPI 键", L"右侧后侧键", L"右侧前侧键"
+inline constexpr auto gpw_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::leftRear, ui::leftFront, ui::bottomDpi, ui::rightRear, ui::rightFront
 });
 // G903 HERO 实机描述符常报 12 个槽位，其中前 11 个对应物理按键，槽位 11 为固件预留位。
-inline constexpr auto g903_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"左侧后侧键", L"左侧前侧键", L"右侧后侧键 (G6)", L"右侧前侧键 (G7)",
-    L"顶部 DPI- 键", L"顶部 DPI+ 键", L"滚轮左倾", L"滚轮右倾", L"保留槽位 11（无实体键）"
+inline constexpr auto g903_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick, ui::leftRear, ui::leftFront, ui::rightRearG6, ui::rightFrontG7,
+    ui::topDpiDown, ui::topDpiUp, ui::tiltLeft, ui::tiltRight, ui::reserved11
 });
 // G604 实机 0x8100 常报 16 个槽位，0–12 为实体按键，13–15 为固件内部/保留槽位。
-inline constexpr auto g604_physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下",
-    L"拇指键 G4（下排前）", L"拇指键 G5（下排中）", L"拇指键 G6（下排后）",
-    L"拇指键 G7（上排前）", L"拇指键 G8（上排中）", L"拇指键 G9（上排后）",
-    L"左键旁下键 (DPI-)", L"左键旁上键 (DPI+)", L"滚轮左倾", L"滚轮右倾",
-    L"保留槽位 13（无实体键）", L"保留槽位 14（无实体键）", L"保留槽位 15（无实体键）"
+inline constexpr auto g604_physical = std::to_array<UiText>({
+    ui::leftButton, ui::rightButton, ui::wheelClick,
+    ui::thumbG4, ui::thumbG5, ui::thumbG6,
+    ui::thumbG7, ui::thumbG8, ui::thumbG9,
+    ui::lowerLeftDpi, ui::upperLeftDpi, ui::tiltLeft, ui::tiltRight,
+    ui::reserved13, ui::reserved14, ui::reserved15
 });
 
 // 双视图枚举值为 gui.rc 的俯视图 ID，后一项资源是左侧视图。
-enum class DiagramKind { none, g304, g502x = 201, legacy = 203, g102 = 205, g703 = 207,
-                         gpx = 209, gpw = 211, g903 = 213, g604 = 215 };
+enum class DiagramKind { none, g502x = 201, legacy = 203, g102 = 205, g703 = 207,
+                         gpx = 209, gpw = 211, g903 = 213, g604 = 215, g304 = 217 };
 
 struct PhysicalLayout {
     DiagramKind kind;
     std::uint16_t usb_pid;
     std::uint16_t wireless_pid;
-    std::span<const wchar_t* const> names;
+    std::span<const UiText> names;
     std::size_t min_buttons;
 };
 

@@ -3,7 +3,17 @@
 #include <iostream>
 
 namespace lgh {
-std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned count) {
+namespace {
+std::string utf8(std::wstring_view name) {
+    const auto count = static_cast<int>(name.size());
+    const int size = WideCharToMultiByte(CP_UTF8, 0, name.data(), count, nullptr, 0, nullptr, nullptr);
+    std::string result(static_cast<std::size_t>(size), ' ');
+    WideCharToMultiByte(CP_UTF8, 0, name.data(), count, result.data(), size, nullptr, nullptr);
+    return result;
+}
+}
+
+std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned count, UiLocale tr) {
     const bool g304 = model && model->wireless_pid == 0x4074 && count >= 6;
     const bool g502 = model && model->name.starts_with("G502") && count >= 11;
     if (!g304 && !g502) {
@@ -11,18 +21,15 @@ std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned c
         const auto* layout = physical_layout(model);
         if (layout && count >= layout->min_buttons) {
             for (unsigned i = 0; i < layout->min_buttons; ++i) {
-                const std::wstring_view name(layout->names[i]);
-                const int size = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()),
-                                                     nullptr, 0, nullptr, nullptr);
-                std::string caption(static_cast<std::size_t>(size), ' ');
-                WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()),
-                                    caption.data(), size, nullptr, nullptr);
-                labels.push_back({caption, caption});
+                // 旧日志以中文物理名称作为标识。显示名称可随语言变化，续测匹配始终使用原标识。
+                const auto name = layout->names[i];
+                labels.push_back({utf8(name.chinese), utf8(tr(name))});
             }
             return labels;
         }
         for (unsigned i = 1; i <= count; ++i)
-            labels.push_back({"User button " + std::to_string(i), "自选按键 " + std::to_string(i) + "（请记下位置，每步选择不同的按键）"});
+            labels.push_back({"User button " + std::to_string(i), tr(Utf8Text{"自选按键 ", "User button "}) + std::to_string(i) +
+                              tr(Utf8Text{"（请记下位置，每步选择不同的按键）", " (note its position and choose a different button each step)"})});
         return labels;
     }
     std::vector<ButtonLabel> labels{
@@ -36,6 +43,8 @@ std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned c
         {"Volume UP (upper small button next to left click)", "左键左侧靠前的小按键"},
         {"Volume DOWN (lower small button next to left click)", "左键左侧靠后的小按键"},
         {"Profile CYCLE (top button behind wheel)", "顶部配置键（滚轮后方）"}});
+    if (tr.language == Language::english)
+        for (auto& button : labels) button.caption = button.id;
     return labels;
 }
 

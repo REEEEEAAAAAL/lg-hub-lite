@@ -25,7 +25,7 @@ if not exist "%WIZARD_PS%" (
 set "EXIT_CODE=%ERRORLEVEL%"
 if not "%EXIT_CODE%"=="0" (
   echo.
-  echo 引导程序异常退出（错误码 %EXIT_CODE%）。
+  echo [LG Hub Lite] 引导程序异常退出 / Setup exited with error %EXIT_CODE%.
   pause
 )
 exit /b %EXIT_CODE%

@@ -98,5 +98,7 @@ and [GCC 16.2.0](https://github.com/gcc-mirror/gcc/tree/releases/gcc-16.2.0) sou
 ## Device images
 
 The embedded G502 X LIGHTSPEED top and left-side images were created by Ricky Tian
-and are covered by the project's MIT license. The seven additional mouse illustrations
-in `src/assets/svg/` and their embedded BMP exports are original artwork under the same license.
+and are covered by the project's MIT license. The mouse illustrations, including
+the G304/G305 top and left views, are original artwork under the same license.
+Their SVG sources are in `src/assets/svg/` and their embedded BMP exports are in
+`src/assets/`.
