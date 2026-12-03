@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  Lightweight native Win32 (C++20) onboard profile editor for Logitech G502 mice on 64-bit Windows 10/11
+  Lightweight native Win32 (C++20) onboard profile editor for Logitech gaming mice on 64-bit Windows 10/11
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
   <a href="#license-and-notices">License &amp; notices</a>
 </p>
 
-LG Hub Lite reads and configures onboard profiles on Logitech G502 mice directly over Logitech HID++ 2.0, without installing or running Logitech G HUB or Onboard Memory Manager (OMM).
+LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming mice directly over Logitech HID++ 2.0, without installing or running Logitech G HUB or Onboard Memory Manager (OMM).
 
 **Just want to see your settings?** Connect your mouse and open the app to view its current onboard settings. Before you can live-preview DPI, save settings to the mouse, restore a backup, or switch profiles or DPI stages from the tray, [prepare a validation folder for your mouse](#prepare-a-validation-folder-before-your-first-save) once. Before every write, the app backs up all settings stored on the mouse.
 
@@ -65,14 +65,20 @@ LG Hub Lite reads and configures onboard profiles on Logitech G502 mice directly
 
 | Recognized model | Connection | Hardware testing |
 | --- | --- | --- |
+| **G304 LIGHTSPEED** | LIGHTSPEED receiver | Supported and verified |
 | **G502 X LIGHTSPEED** | USB cable and LIGHTSPEED receiver | Verified over both connections |
+| G305 LIGHTSPEED | LIGHTSPEED receiver | Pending |
 | G502 Proteus Core, G502 Proteus Spectrum, G502 HERO, G502 X (wired) | USB cable | Pending |
 | G502 LIGHTSPEED, G502 X PLUS, G502 X PLUS Millennium Falcon | USB cable and LIGHTSPEED receiver | Pending |
+| PRO X SUPERLIGHT (first generation, `c094` / `4093`) | USB cable and LIGHTSPEED receiver | An OpenMouse contributor verified DPI writes and readback over the receiver. The mouse retained 1600 DPI after a power cycle. This project tests the captured profile offline. Physical buttons and the wired connection await verification. [Owner's report](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) |
+| G PRO Wireless, G703, G903 HERO | USB cable and LIGHTSPEED receiver | Pending |
+| G604 LIGHTSPEED | LIGHTSPEED receiver | Pending |
+| G102 LIGHTSYNC, G203 LIGHTSYNC (`c092`) | USB cable | OpenMouse verified DPI, polling rate and profile name writes, readback and restoration on a G102. This project tests the captured sectors offline. Physical buttons and power-cycle persistence await verification. [Upstream record](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276) |
 
-G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSPEED testing covered DPI, native button bindings, four polling rates, persistence after power cycling and restoration from backup. [Hardware results and measured polling rates (Chinese)](docs/testing.md#g502-x-lightspeed-实机结果)
+The G304 and G305 share a device ID. Only the G304 has completed hardware verification for this project. G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSPEED testing covered DPI, native button bindings, four polling rates, persistence after power cycling and restoration from backup. [G502 X LIGHTSPEED hardware results (Chinese)](docs/testing.md#g502-x-lightspeed-实机结果) · [G304 hardware results (Chinese)](docs/testing.md#g304-lightspeed-实机结果)
 
 > [!TIP]
-> Owners of pending G502 models—and other Logitech HID++ 2.0 mice beyond the G502 series—are welcome to share hardware verification results or contribute support. See [Contributing](#contributing).
+> If you own a pending model, please share your hardware test results. Read-only diagnostic reports for other Logitech HID++ 2.0 mice are also welcome. See [Contributing](#contributing).
 
 ## Features and limitations
 
@@ -80,7 +86,7 @@ G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSP
 
 - **DPI stages**: Configure up to five DPI stages, enable or disable individual slots, and choose a default stage plus a Shift stage when supported. On the ruler, a filled dot marks the active stage and a ring marks the selection, with `stage · DPI` tags elevated by DPI value. Click a stage, drag a marker, or type a value to preview runtime DPI live; discarding the draft restores the previous running DPI.
 - **Polling rate**: Lists supported frequencies and report intervals, letting you compare the saved profile rate, the draft rate, and the live rate shown in the header.
-- **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. The original left button (protocol slot `0`) is protected and at least one normal left click must remain. G502 X LIGHTSPEED displays interactive top/side diagrams for its 11-button layout, while other models edit by protocol slot index; untouched secondary-layer and unknown bindings are preserved.
+- **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. Protocol slot `0` is protected. A normal left click may be assigned to another slot, and at least one must remain when saving. The G502 X family uses top and side photos, and the G304/G305 uses a top-view diagram. Classic G502, G102/G203, G703, PRO X SUPERLIGHT, G PRO Wireless, G903 and G604 layouts have interactive top and side illustrations. Select a physical button in either view to see its binding. The slot selector shows each current binding, with physical button names for known layouts and slot numbers for other layouts. Edits preserve untouched secondary-layer and unknown bindings.
 - **Onboard profiles**: View the active profile in the header, choose a profile under **编辑配置** (Profile to edit), copy an existing profile into a free slot, or disable a profile while keeping at least one enabled.
 - **System tray & app settings**: Check the battery level and switch saved profiles or DPI stages from the tray menu while keeping any open draft. The tray tooltip also shows the battery level. Under **应用设置** (App settings), configure window-close behavior (ask every time, hide to tray, exit, or minimize to taskbar with tray icon) and launch at Windows sign-in.
 
@@ -110,23 +116,24 @@ How a mouse stores settings and numbers its buttons can vary by model and firmwa
 **Recommended (one-click guided wizard):**
 
 1. **Quit Logitech tools and double-click `prepare-validation.bat`.** Make sure G HUB, Onboard Memory Manager, and Logitech Gaming Software are completely closed (including in the system tray), then double-click `prepare-validation.bat` in the extracted folder and follow the prompts:
-   - **Step 1 (wired capture)**: Connect the mouse with a USB cable (unplug any wireless receiver first) and press Enter; the wizard automatically detects the mouse and saves `wired.lghsnap`. For a diagnostic-only format, you can keep this single snapshot and finish.
-   - **Step 2 (reconnect & compare)**: Switch to the wireless receiver (or unplug/replug the USB cable for wired-only mice) and press Enter; the wizard finds the mouse again, saves the second snapshot, and verifies that both match.
-   - **Step 3 (confirm & generate `validation.txt`)**: Check the DPI stages, default stage, and physical button actions against your known onboard profile. Enter `Y` after verifying the layout. Pressing Enter here keeps both snapshots and ends the wizard. Choose `1` if you only need DPI, polling rate, or profile/backup management; choose `2` if you also plan to remap buttons.
+   - **Step 1 (first capture)**. Use the USB cable when available. For receiver-only mice such as the G304, connect the receiver and move the mouse to wake it. Press Enter to detect the mouse and save the first snapshot. For a diagnostic-only format, you can keep this single snapshot and finish.
+   - **Step 2 (reconnect & compare)**: Switch to the receiver or unplug and reconnect the only available connection, then press Enter; the wizard finds the mouse again, saves the second snapshot, and verifies that both match.
+   - **Step 3 (confirm & generate `validation.txt`)**: Verify that the displayed model, DPI stages, and button list match your mouse. Enter `Y` to generate `validation.txt` and automatically unlock all modifiable buttons and mapping actions (slot `0` left click stays protected). Pressing Enter keeps both snapshots and ends the wizard.
 2. **Select the folder in the app.** The wizard copies the folder path to your clipboard when finished. Open `LG Hub Lite.exe`, go to **应用设置** (App settings) in the upper right → **选择验证文件夹** (Choose validation folder), paste (`Ctrl+V`) into the bottom **Folder** field, and confirm. **已载入，适用于当前鼠标。** means setup is complete and remembered automatically.
 
 <details>
 <summary>Manual PowerShell steps (for troubleshooting or running without the wizard)</summary>
 
-1. **Capture the first snapshot over USB.** Quit G HUB, Onboard Memory Manager, and Logitech Gaming Software, and connect the mouse with a USB cable only (unplug the wireless receiver first so fewer devices appear). Open the extracted folder containing `lghub-lite-cli.exe`, click the File Explorer address bar, type `powershell`, and press Enter.
+1. **Capture the first snapshot.** Quit G HUB, Onboard Memory Manager, and Logitech Gaming Software. Use the USB cable when available. Connect receiver-only mice through their receiver. Open the extracted folder containing `lghub-lite-cli.exe`, click the File Explorer address bar, type `powershell`, and press Enter.
 
-   Run the first command block in the [capture guide (Chinese)](docs/testing.md#采集并比对快照). When prompted for the collection index, enter the leading number on the mouse interface line where both `input` and `output` are at least `20`. `Stable capture saved` means `wired.lghsnap` is ready. **Keep this window open.**
+   Run the first command block in the [capture guide (Chinese)](docs/testing.md#采集并比对快照). When prompted for the collection index, enter the leading number on the mouse interface line where both `input` and `output` are at least `20`. `Stable capture saved` means the first snapshot is ready. **Keep this window open.**
 
 2. **Reconnect, capture the second snapshot, and compare.** Keep the same mouse, firmware, and settings unchanged. Reconnect as shown below and run the guide’s second command block in the same window:
 
    | Your mouse | How to reconnect | Second file |
    | --- | --- | --- |
-   | Has a LIGHTSPEED receiver | Unplug the cable, plug in the receiver, and move the mouse to wake it | `wireless.lghsnap` |
+   | USB and LIGHTSPEED | Unplug the cable, plug in the receiver, and move the mouse to wake it | `wireless.lghsnap` |
+   | LIGHTSPEED only | Reconnect the receiver and move the mouse to wake it | `wireless-repeat.lghsnap` |
    | Wired only | Unplug the USB cable and plug it back in | `wired-repeat.lghsnap` |
 
    Enter the new collection index (`input` and `output` >= `20`), then the device index (`255` for wired, usually `1` for receiver pairing slots `1–6`). `Device identity, firmware, capabilities and storage match.` means the two snapshots match; otherwise check your connection and settings and repeat from step 1.
@@ -189,11 +196,10 @@ The executables are placed in `build-msvc/Release/`. To create the portable fold
 
 ## Contributing
 
-Contributions of all kinds—issues, hardware verification reports, documentation improvements, and pull requests—are welcome, especially for expanding hardware support **beyond the G502 lineup**:
+Issues and pull requests are welcome for hardware test results, documentation improvements and support for additional mouse models.
 
-- **Verify pending G502 models**: Follow the [capture and validation instructions (Chinese)](docs/testing.md#只读诊断与本机验证) to run read-only diagnostics, polling-rate checks, and physical button verification, then report your results in an issue.
-- **Add support for other Logitech models**: The desktop GUI supports the recognized G502 lineup. For other Logitech HID++ 2.0 models, use `enumerate` to list HID collections, `diagnose` to probe the device read-only, and `inspect` to read a local capture offline. Available information depends on device capabilities and can include the device name, firmware layers, feature indices, and the `0x8100` onboard memory descriptor. USB or receiver PIDs, capability summaries, button-slot mappings, and PRs adding new models are welcome.
-- **Privacy note**: Share sanitized text summaries only—**never upload raw `.lghsnap` or `.lghbackup` files publicly**, as they contain your device `unit_id` and original settings.
+- **Test a pending model.** Follow the [capture and validation instructions (Chinese)](docs/testing.md#只读诊断与本机验证) for read-only diagnostics, polling-rate checks and physical button verification. Include the model, connection, checks performed and results in your issue.
+- **Use or contribute unlisted Logitech models**: Any Logitech HID++ 2.0 mouse with `0x2201` + `0x8100` onboard formats 1–5 (255/256-byte sectors) can unlock editing and writes once `prepare-validation.bat` verifies link consistency (dual-mode models still require separate wired and wireless captures, while single-link models capture twice on their sole transport). The editor asks for confirmation when loading a validation folder for an unlisted mouse. Each session asks again the first time you save, restore or switch settings on that mouse. The button selector shows slot numbers when a physical layout is unavailable. The wizard also offers optional physical-button recording and automatically exports a redacted `contribution-report.md` via `lghub-lite-cli.exe report` with `unit_id` stripped (including read-only diagnostics on format 6/7 devices). Feel free to share `contribution-report.md` in issues or PRs; **never upload raw `.lghsnap` or `.lghbackup` files publicly**, as they contain your device `unit_id` and original settings.
 
 ## License and notices
 

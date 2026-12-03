@@ -1,66 +1,76 @@
-# LG Hub Lite 诊断与验证
+# LG Hub Lite 诊断、验证与贡献
 
-本页的实机结果来自 G502 X LIGHTSPEED。其他已识别型号仍待实机验证，完整列表见[兼容型号](../README.md#兼容型号)。
+完整兼容列表见[兼容型号](../README.md#兼容型号)。下文提供「一键向导（推荐）」与「手动 CLI」两种路径，其中一键向导已覆盖验证解锁与新型号脱敏报告导出。
 
 ## 只读诊断与本机验证
 
-> 普通用户可直接双击便携目录中的 `prepare-validation.bat` 按引导完成下方快照采集、比对和 `validation.txt` 生成；本节命令供手动操作、排查问题或只读诊断参考。
+### 一键验证与脱敏贡献（推荐）
 
-以下 PowerShell 示例从 [GitHub Release](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases) 解压后的目录运行，图形程序与 CLI 位于同一目录。从源码运行时，在仓库根目录将下面的 `$cli` 改为构建目录中的 CLI 路径，例如 `'.\build\lghub-lite-cli.exe'`。`cmake --install` 会把 GUI、CLI 和向导一起安装到便携目录。直接运行 CLI 可查看参数及写入开关。默认构建启用写入，保存与恢复需要本机验证文件。使用 `-DLGH_ENABLE_DEVICE_WRITES=OFF` 可构建只读版。
+普通用户与新型号贡献者无需手动拼接 CLI 命令。关闭罗技官方软件（G HUB / OMM / LGS）后，双击便携目录中的 `prepare-validation.bat` 按提示操作即可：
+
+1. **自动识别并采集快照**：有数据线的型号先用 USB 直连，仅接收器型号直接插接收器并移动唤醒。向导自动探测型号并保存第 1 份快照。
+   - **已收录型号 / 未收录兼容格式（1–5）**：按提示重连（双模鼠标切无线接收器，单模拔插重连）采集第 2 份快照，核对摘要后输入 `Y` 生成 `validation.txt` 解锁编辑，目录路径会自动复制到剪贴板（随后在 GUI「应用设置」→「选择验证文件夹」粘贴即可）。
+   - **不兼容格式（如格式 6/7 等）**：自动保留单份只读诊断快照并跳过写入解锁。
+2. **可选按键观测与一键生成脱敏报告**：对**未收录鼠标**，向导会额外询问是否启动物理按键检测窗口（`verify-buttons-gui`）辅助记录实体键槽位；最后在验证目录自动导出**不含 `unit_id` 与原始配置字节的 `contribution-report.md`**。
+3. **分享或提交 PR**：将 `contribution-report.md` 附到 GitHub Issue / PR 即可；**切勿公开上传 `.lghsnap` 或 `.lghbackup` 原始文件**。
+
+<details>
+<summary>手动 PowerShell / CLI 分步参考（适合排查问题、离线草稿或只读构建）</summary>
+
+以下 PowerShell 示例从解压目录（或将 `$cli` 设为 `'.\build\lghub-lite-cli.exe'`）运行。直接运行 CLI 可查看全部参数；使用 `-DLGH_ENABLE_DEVICE_WRITES=OFF` 可编译纯只读版。
 
 ### 采集并比对快照
 
-先用 USB 数据线直连鼠标。`enumerate` 列出当前罗技 HID 厂商集合，选择输入、输出报告长度均至少为 20 字节的鼠标接口。集合序号以本次枚举为准，USB 直连的设备索引为 `255`。
+`enumerate` 列出罗技 HID 集合，挑选输入/输出长度至少 20 字节的接口。USB 直连设备索引固定为 `255`，接收器配对槽位为 `1`–`6`。每次 `diagnose` 会连续两次只读采集，板载字节一致才写盘；`compare` 核对设备身份、固件、能力与扇区一致性（未收录双模鼠仍须分别采集有线与无线）。
 
 ```powershell
 $cli = '.\lghub-lite-cli.exe'
 $evidenceDir = Join-Path $env:LOCALAPPDATA ('LGHubLite\validation\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Force -Path $evidenceDir | Out-Null
 & $cli enumerate
-$collection = Read-Host '输入 USB 直连鼠标的集合序号'
-$wired = Join-Path $evidenceDir 'wired.lghsnap'
-& $cli diagnose $collection 255 $wired
-& $cli inspect $wired
+$collection = Read-Host '输入鼠标的集合序号'
+$firstIndex = Read-Host '输入首次采集的设备索引（接收器 1–6，USB 直连 255）'
+$firstName = if ($firstIndex -eq '255') { 'wired.lghsnap' } else { 'wireless.lghsnap' }
+$first = Join-Path $evidenceDir $firstName
+& $cli diagnose $collection $firstIndex $first
+& $cli inspect $first
 ```
 
-第二次采集时，带接收器的型号改用接收器，纯有线型号拔插 USB 后重新连接。保持同一只鼠标、同一固件和相同的板载设置。重新枚举当前接口。通过接收器连接时，设备索引是目标鼠标的实际配对槽位（`1`–`6`）。可先运行 `diagnose` 并省略输出路径，查看返回的设备名和连接方式。
+重连同一只鼠标后再枚举并采集第 2 份快照：
 
 ```powershell
 & $cli enumerate
 $collection = Read-Host '输入重新枚举后的集合序号'
 $deviceIndex = Read-Host '输入目标鼠标的设备索引（接收器 1–6，USB 直连 255）'
-$secondName = if ($deviceIndex -eq '255') { 'wired-repeat.lghsnap' } else { 'wireless.lghsnap' }
+$secondName = if ($firstIndex -ne '255') { 'wireless-repeat.lghsnap' } elseif ($deviceIndex -eq '255') { 'wired-repeat.lghsnap' } else { 'wireless.lghsnap' }
 $second = Join-Path $evidenceDir $secondName
 & $cli diagnose $collection $deviceIndex $second
-& $cli compare $wired $second
+& $cli compare $first $second
 ```
-
-每次 `diagnose` 连续读取两次，板载数据一致时才保存。原始快照包含设备身份信息，请保存在本机，每次采集使用新路径。`compare` 核对设备身份、固件、能力和板载数据。比较失败时先检查鼠标或配置是否发生变化，再重新采集。遇到未知板载格式时，向导可保存一份稳定的 USB 诊断快照并结束。
 
 ### 核对实体按键与原生动作
 
-下列命令沿用刚刚确认的集合和设备索引。`button-info` 查看按键报告能力，`observe-buttons` 在指定秒数内被动观察已有报告（1–60 秒）。`verify-buttons` 的 11 个实体按键提示按 G502 X LIGHTSPEED 布局编写，其他型号须按自己的布局核对。
+用 `button-info` / `observe-buttons` 查看 `0x8110` 按键能力，或运行带原生引导窗口的 `verify-buttons-gui`（控制台版为 `verify-buttons`）逐键记录按键报告，并用 `report` 随时导出已剥离 `unit_id` 的贡献摘要：
 
 ```powershell
 & $cli button-info $collection $deviceIndex
 & $cli observe-buttons $collection $deviceIndex 60
-& $cli verify-buttons $collection $deviceIndex (Join-Path $evidenceDir 'buttons.txt')
+& $cli verify-buttons-gui $collection $deviceIndex (Join-Path $evidenceDir 'buttons.txt')
+& $cli report $second (Join-Path $evidenceDir 'contribution-report.md') (Join-Path $evidenceDir 'buttons.txt')
 ```
 
-`verify-buttons` 在前台逐键提示，按 Enter 后只按下并松开指定按键。可输入 `1` 跳过、`2` 结束，续测时使用新日志路径，并在命令末尾追加旧日志路径。日志记录的是 `0x8110` 报告位，仍需对照实际板载绑定确认协议槽位。例如按实体键实际执行后退，且只有一个普通层槽位绑定了后退，才能按这个绑定确定槽位。多处绑定相同、没有事件或无法独立确认的按键，先跳过。
-
-在两份快照旁创建 `validation.txt`，只填写实机核对的项目。先确认配置布局，包括 DPI 的小端编码、普通层绑定的起始偏移 32 和扇区末两字节的大端 CRC。G502 X LIGHTSPEED 已核对的备用层起始偏移为 96。完成后打开右上角「应用设置」，点「选择验证文件夹」并选择 `$evidenceDir` 指向的目录。
+`verify-buttons-gui` 仅检测 `0x8110` 报告位，确定新机型物理键映射时仍需对照实际板载绑定确认协议槽位；续测时使用新日志路径并在末尾追加旧日志路径。若手工编写 `validation.txt` 放在两份快照同目录，仅填写实机确认条目：
 
 | 记录格式 | 填写依据 |
 | --- | --- |
-| `layout-confirmed` | 已核对板载布局及实体按键的对应关系。 |
-| `button N` | 已确认协议槽位 `N` 对应的实体按键。槽位从 0 编号，原左键槽位 0 受保护。 |
-| `action 类型 值 修饰符` | 已用设备或官方工具验证这组原生动作参数。各类型的取值见下表。 |
-| `native-keyboard-confirmed` | 已用实体输入验证原生键码和修饰符的报告格式，可保存编码范围内的单键及组合键。其他动作仍须逐项验证。 |
+| `layout-confirmed` | 已核对板载布局（小端 DPI、起始偏移 32 普通层绑定、扇区末 2 字节大端 CRC）与实体键对应关系。 |
+| `button N` | 已确认协议槽位 `N` 对应的实体按键（槽位从 0 编号，槽位 0 原左键受保护）。 |
+| `action 类型 值 修饰符` | 已验证该原生动作参数。 |
+| `native-keyboard-confirmed` | 已用实体输入验证键盘单键与组合键报告格式。 |
 
 ### 离线草稿
 
-补丁使用 ASCII 文本和十进制整数，支持空行和 `#` 注释。`sector` 必填，用 `inspect` 查找已启用的配置扇区。只写需要修改的字段。以下示例假定扇区 1 已启用，鼠标支持列出的 DPI 和回报率，槽位 1 是本次要修改的按键。实际使用时按自己的配置填写，将文件保存为验证目录中的 `change.txt`。
+补丁使用 ASCII 文本与十进制整数（支持 `#` 注释），`sector` 必填，其余仅写修改字段。示例（保存为 `change.txt`）：
 
 ```text
 sector 1
@@ -69,29 +79,29 @@ dpi 800 1500 2000 3300 5000 3 3
 button 1 key 6 3
 ```
 
-`dpi` 后依次为五个档位的数值、默认档位索引和 Shift 档位索引。数值 0 表示禁用该档，索引从 0 开始，默认档位和受支持的 Shift 档位须指向已启用的档。设备没有 DPI Shift 时保留原 Shift 索引。示例的 `button` 行把协议槽位 1 映射为 Ctrl+Shift+C。
+`dpi` 依次为 5 档 DPI、`0` 表示禁用档，后接默认档索引和 Shift 档索引（设备无 DPI Shift 时保持原 Shift 索引）。
 
 | 动作类型 | 值 | 修饰符 |
 | --- | --- | --- |
 | `mouse` | 鼠标按键 1–16 | 0 |
 | `key` | 键盘 HID usage 4–164 | HID 修饰符位图 0–255 |
 | `media` | 下一曲 181、上一曲 182、停止 183、播放/暂停 205、静音 226、音量加 233、音量减 234 | 0 |
-| `special` | 1/2 左右滚动，3/4 提高或降低 DPI，5 循环 DPI，6 默认 DPI，7 DPI Shift，8/9 下一个或上一个配置，10 循环配置 | 0 |
+| `special` | 1/2 左右滚动，3/4 增减 DPI，5 循环 DPI，6 默认 DPI，7 DPI Shift，8/9 下/上配置，10 循环配置 | 0 |
 | `disabled` | 0 | 0 |
 
 ```powershell
-& $cli draft $wired (Join-Path $evidenceDir 'change.txt') (Join-Path $evidenceDir 'draft.lghsnap')
+& $cli draft $first (Join-Path $evidenceDir 'change.txt') (Join-Path $evidenceDir 'draft.lghsnap')
 ```
 
-`draft` 只在本地应用补丁，列出目标字段与 CRC 的字节差异。普通保存保留其他绑定、备用层和未知字段。实机保存示例中的绑定还需要已验证的 `button 1`，以及 `action key 6 3` 或 `native-keyboard-confirmed`。
+</details>
 
 ## 写入与恢复顺序
 
 关闭 G HUB、Onboard Memory Manager（OMM）和 Logitech Gaming Software。使用启用写入的 CLI，以 `diagnose` 重新取得当前连接的原始快照作为操作基准，保存到新文件。下列为子命令的参数顺序，尖括号内填实际值，方括号内为可选项。
 
 ```text
-save <集合序号> <设备索引> <最新原始快照> <补丁文件> <有线快照> <第二份快照> <验证文件> [--use-onboard] [--dpi-slot=0..4]
-restore <集合序号> <设备索引> <最新原始快照> <原始备份> <目标配置扇区> <有线快照> <第二份快照> <验证文件> [--use-onboard]
+save <集合序号> <设备索引> <最新原始快照> <补丁文件> <第一份快照> <第二份快照> <验证文件> [--use-onboard] [--dpi-slot=0..4]
+restore <集合序号> <设备索引> <最新原始快照> <原始备份> <目标配置扇区> <第一份快照> <第二份快照> <验证文件> [--use-onboard]
 ```
 
 1. 用 `draft` 核对补丁差异。`--use-onboard` 明确允许从主机模式切换到板载模式，鼠标已在板载模式时可省略。`--dpi-slot` 可指定一个已启用档位的索引。只切换到已有配置时，补丁中只需 `sector`。
@@ -126,3 +136,13 @@ acceptance <集合序号> <设备索引> <有线快照> <无线快照> <验证�
 | 250 | 250.18 | 250.15 |
 | 500 | 499.06 | 499.36 |
 | 1000 | 992.38 | 974.17 |
+
+## G304 LIGHTSPEED 实机结果
+
+2026-12-02 在 Windows 上通过 LIGHTSPEED 接收器测试。鼠标型号 ID 为 `4074`，主固件为 `RQM 68.02.B0021`。板载格式 3，有 1 个用户配置和 6 个普通层按键槽位，目录和用户配置各占 255 字节。接收器拔插前后的两份快照逐字节一致。
+
+- 按下实体 DPI 键后，读回值从 1600 切换到 3200 DPI。实体侧后键和侧前键分别触发浏览器后退和前进。
+- 备份后将第三档改为 1700 DPI 并设为默认档，将回报率设为 500 Hz，将侧后键从后退改为前进。配置写入后与草稿逐字节一致。关闭并重新打开鼠标电源后，再次读回 1700 DPI 和 2 ms 回报率设置，侧后键仍能触发前进。
+- 从备份恢复后，目录、用户配置和运行状态全部与测试前的快照逐字节一致。恢复后的当前 DPI 为 1600，回报率设为 1000 Hz，侧后键绑定恢复为后退。
+
+本次回报率结果来自设备的设置读回。按键实测覆盖侧键与 DPI 键。
