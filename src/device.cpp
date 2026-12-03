@@ -9,10 +9,14 @@
 namespace lgh {
 namespace {
 /** HID++ 功能索引由会话发现；设备标识按实际设备和固件核对。 */
-Identity read_identity(Protocol& p, std::uint8_t info, std::string name) {
+Bytes identity_descriptor(Protocol& p, std::uint8_t info) {
     require(info, "Device identity feature unavailable", Errc::unsupported);
     auto ids = p.call(info, 0);
     require(ids.size() >= 13 && ids[0] > 0 && ids[0] <= 16, "Incomplete device identity", Errc::protocol);
+    return ids;
+}
+Identity read_identity(Protocol& p, std::uint8_t info, std::string name) {
+    const auto ids = identity_descriptor(p, info);
     Identity identity{std::move(name), {}, {}, {}};
     identity.unit_id.assign(ids.begin() + 1, ids.begin() + 5);
     identity.model_id.assign(ids.begin() + 7, ids.begin() + 13);
@@ -51,27 +55,25 @@ ButtonInfo HidDevice::button_info() {
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     return read_button_info(*protocol_);
 }
+const MouseModel* HidDevice::button_model() {
+    require(protocol_ != nullptr, "HID session is closed; reconnect first", Errc::disconnected);
+    auto feature = protocol_->feature(3);
+    if (!feature) return nullptr;
+    const auto ids = identity_descriptor(*protocol_, feature);
+    Identity id;
+    id.model_id.assign(ids.begin() + 7, ids.begin() + 13);
+    return mouse_model(id);
+}
 void HidDevice::set_button_reports(std::uint8_t feature,bool enabled) {
     require(LGH_ENABLE_DEVICE_WRITES,"Live diagnostics disabled",Errc::unsupported);
     require(protocol_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
     require(feature && protocol_->feature(0x8110)==feature,"Button reporting feature changed",Errc::unsupported);
     protocol_->call(feature,enabled ? 1 : 2);
 }
-std::optional<unsigned> HidDevice::observe_button(const ButtonInfo& info,unsigned seconds) {
-    require(transport_!=nullptr,"HID session is closed; reconnect first",Errc::disconnected);
-    require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");
-    transport_->discard_input();
-    const auto deadline=Clock::now()+std::chrono::seconds(seconds);
-    const std::atomic_bool stop{false};
-    ButtonPressTracker tracker;
-    while(Clock::now()<deadline) {
-        Bytes report;
-        try { report=transport_->receive(deadline,stop); }
-        catch(const Error& e) { if(e.code==Errc::timeout) return {}; throw; }
-        auto held=decode_button_event(report,index_,info.feature,info.count);
-        if(held) if(auto bit=tracker.observe(*held)) return bit;
-    }
-    return {};
+std::optional<unsigned> HidDevice::observe_button(const ButtonInfo& info, unsigned seconds,
+                                                  const std::function<void()>& ready, const std::atomic_bool& cancel) {
+    require(protocol_ != nullptr, "HID session is closed; reconnect first", Errc::disconnected);
+    return protocol_->observe_button(info, seconds, live_writes_enabled(), ready, cancel);
 }
 void HidDevice::reconnect() {
     protocol_.reset(); transport_.reset(); onboard_ = 0;
@@ -86,8 +88,8 @@ void HidDevice::reconnect() {
 Bytes HidDevice::read_sector(std::uint16_t sector, std::uint16_t size) {
     return read_memory_sector(*protocol_, onboard_, sector, size);
 }
-Snapshot HidDevice::read() { return read_snapshot_impl(false); }
-Snapshot HidDevice::read_supported() { return read_snapshot_impl(true); }
+Snapshot HidDevice::read() { return read_snapshot_impl(true); }
+Snapshot HidDevice::read_diagnostic() { return read_snapshot_impl(false); }
 
 std::optional<Snapshot> HidDevice::read_profile_change(const Snapshot& previous) {
     require(protocol_ != nullptr, "HID session is closed; reconnect first", Errc::disconnected);
@@ -104,7 +106,7 @@ std::optional<Snapshot> HidDevice::read_profile_change(const Snapshot& previous)
         try { cached = enabled_profiles(previous); }
         catch (const Error&) { /* 目录无法解析时，完整读回保留只读诊断信息。 */ }
         if (std::find(cached.begin(), cached.end(), active_sector) == cached.end()) {
-            auto snapshot = read_supported();
+            auto snapshot = read();
             require(same_device(previous.identity, snapshot.identity), "Device changed during profile read", Errc::conflict);
             return snapshot;
         }
@@ -214,9 +216,14 @@ Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
     s.feature_indices.emplace(3, p.feature(3));
     s.identity = read_identity(p, s.feature_indices.at(3), std::move(s.identity.name));
     if (supported_only) {
-        const auto* model = g502_model(s.identity);
-        require(model && (s.connection == Connection::wired ? model->usb_pid == collection_.pid : model->wireless_pid != 0),
-                "This application only supports Logitech G502 mice", Errc::unsupported);
+        const auto* model = mouse_model(s.identity);
+        const auto links = link_support(s.identity);
+        const bool link_ok = model
+            ? (s.connection == Connection::wired ? model->usb_pid == collection_.pid : model->wireless_pid != 0)
+            : (links && (s.connection == Connection::wired
+                ? (*links != LinkSupport::receiver_only && identity_has_pid(s.identity, collection_.pid))
+                : *links != LinkSupport::wired_only));
+        require(mouse_usb_connection(collection_.vid, collection_.pid) == s.connection && link_ok, "Unsupported mouse model or connection", Errc::unsupported);
     }
     for (auto id : {0x0001, 0x2201, 0x8060, 0x8100, 0x1b04})
         s.feature_indices.emplace(static_cast<std::uint16_t>(id), p.feature(static_cast<std::uint16_t>(id)));
@@ -236,9 +243,14 @@ Snapshot HidDevice::read_snapshot_impl(bool supported_only) {
     auto rate = s.feature_indices.at(0x8060);
     if (rate) { s.caps.rate_mask = p.call(rate, 0).at(0); s.rate_ms = p.call(rate, 1).at(0); }
     onboard_ = s.feature_indices.at(0x8100);
-    if (!onboard_) return s;
+    if (!onboard_) {
+        require(!supported_only, "Onboard profile feature unavailable", Errc::unsupported);
+        return s;
+    }
+    if (supported_only) require(dpi != 0, "Adjustable DPI feature unavailable", Errc::unsupported);
     s.caps.descriptor = p.call(onboard_, 0);
     require(s.caps.descriptor.size() == 16, "Truncated memory descriptor", Errc::protocol);
+    if (supported_only) (void)layout(s); // 过滤格式 6/7 等不兼容板载结构，避免进入可写编辑器。
     s.mode = p.call(onboard_, 2).at(0);
     const auto [sector, dpi_index] = read_onboard_selection(p, onboard_, s.mode);
     s.active_sector = sector;

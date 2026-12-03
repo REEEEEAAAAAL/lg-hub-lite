@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="440" viewBox="0 0 128 220">
+  <title>g604 top</title>
+  <defs>
+    <linearGradient id="shell" x2=".91" y2=".8"><stop stop-color="#778490"/><stop offset=".38" stop-color="#53606d"/><stop offset=".78" stop-color="#323d49"/><stop offset="1" stop-color="#202a34"/></linearGradient>
+    <linearGradient id="key" x2=".92" y2=".55"><stop stop-color="#97a3ad"/><stop offset=".28" stop-color="#77848f"/><stop offset="1" stop-color="#454f5c"/></linearGradient>
+    <linearGradient id="grip" x2="1" y2=".3"><stop stop-color="#242f3a"/><stop offset=".7" stop-color="#424f5a"/><stop offset="1" stop-color="#2b3540"/></linearGradient>
+    <linearGradient id="metal"><stop stop-color="#4c5762"/><stop offset=".25" stop-color="#a5b4bc"/><stop offset=".54" stop-color="#d1dbdf"/><stop offset=".83" stop-color="#78858f"/><stop offset="1" stop-color="#36404c"/></linearGradient>
+  </defs>
+  <g id="housing">
+    <path d="M32 10 Q54 0 84 4 Q109 4 117 25 Q127 62 117 91 C108 114 121 139 123 161 C126 191 103 211 78 216 Q47 222 28 199 L10 180 Q-2 169 4 141 L13 108 Q15 64 19 39 Q21 17 32 10Z" fill="url(#shell)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-rest">
+    <path d="M22 74 Q30 107 27 139 Q22 165 36 193 L13 178 Q2 170 6 149Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <path d="M34 140 Q71 154 115 125" fill="none" stroke="#202b36" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <g id="primary-seams">
+    <path d="M72 4 V22 M72 61 v26" fill="none" stroke="#202a33" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M24 88 Q41 103 61 106 M84 104 Q103 96 115 78" fill="none" stroke="#303b46" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="scroll-wheel">
+    <rect x="61" y="21" width="22" height="48" rx="10" fill="#202a33" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="64" y="24" width="16" height="39" rx="8" fill="url(#metal)" stroke="#242d37" stroke-width="1.3"/>
+    <path d="M66 29 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 34 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 39 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 44 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 49 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 54 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M66 59 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M63.5 32 v22 M80.5 32 v22" fill="none" stroke="#bbc7cc" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="mechanical-mode">
+    <rect x="66" y="73" width="12" height="12" rx="3" fill="url(#grip)" stroke="#242d37" stroke-width="1.3"/>
+    <path d="M69 78 h6" fill="none" stroke="#a2b2bc" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="index-edge-buttons">
+    <path d="M24 24 L31 20 29 46 21 55Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M20 61 L28 51 26 76 18 86Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="pairing">
+    <circle cx="72" cy="97" r="4" fill="url(#grip)" stroke="#84939e" stroke-width="1.5"/>
+  </g>
+</svg>

@@ -12,6 +12,12 @@ profile field offsets and CRC convention were checked against libratbag commit
 The G502 X PLUS Millennium Falcon model IDs were checked against
 https://openlogi.org/hidpp/model-ids . LIGHTSPEED receiver PIDs were checked against
 https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/base_usb.py .
+Onboard button slot orders across the listed Logitech G models were cross-checked
+against hardware layout facts documented in `libratbag/piper` (`data/svgs`),
+`AprilNEA/OpenLogi` (`crates/openlogi-core/src/binding/gaming.rs`), and
+`hex-dump/perihub` (`docs/protocols/logitech-onboard-profiles.md` and captured device
+fixtures); only slot-order facts are used, with no third-party GPL code or SVG
+artwork incorporated.
 
 The relevant upstream files carry the following permissive notice. This project
 does not include the libratbag runtime or its macro implementation.
@@ -19,7 +25,33 @@ does not include the libratbag runtime or its macro implementation.
 Device-information fields were also checked against Logitech's public HID++
 0x0003 v1 specification (notably the active-link PID in firmware reply bytes
 9–10): https://lekensteyn.nl/files/logitech/x0003_deviceinfo.html .
-Raw device captures are kept locally and excluded from the source and portable distributions.
+Local device snapshots and backups are excluded from the source and portable distributions.
+
+The G502, G PRO Wireless, G604 and G903 HERO cases in `tests/tests.cpp` reproduce selected public
+sector fields in synthetic snapshots. Device identifiers specific to a unit,
+firmware captures and user profile names are omitted. Field sources include
+
+- G502 HERO action parameters on [255-byte pages](https://github.com/Ahmedxsaad/g502-hub/blob/main/tests/fixtures/onboard-c08b.json) and [256-byte pages](https://github.com/hex-dump/perihub/tree/f77931380e0258b00cc76de1905abaa2788c433e/crates/perihub-core/tests/fixtures/g502).
+- G502 Proteus Core slot 5 and bytes 209–229 in [amfern's before/after capture](https://gist.github.com/amfern/aac977f1da47916b60e742f15e96952e).
+- G PRO Wireless swapped buttons and erased profile slots in [libratbag issue 1875](https://github.com/libratbag/libratbag/issues/1875).
+- G604 macro references and native action parameters in [PeriHub's sector fixtures](https://github.com/hex-dump/perihub/tree/f77931380e0258b00cc76de1905abaa2788c433e/crates/perihub-core/tests/fixtures/g604).
+- Directory flags and reserved bytes in the [G502 X wired capture](https://github.com/elberacasa/omalogi/blob/d722f076253bf2541d0d191c24ead3df78acd233/tests/fixtures/g502x-c099.json) and the [G903 HERO owner's report](https://github.com/hex-dump/perihub/issues/115).
+
+`tests/openmouse_captures.hpp` contains public device data from OpenMouse's
+[pinned regression fixtures](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.test.ts).
+The G102 LIGHTSYNC capture includes both complete sectors and their stored CRCs.
+The first-generation PRO X SUPERLIGHT capture includes the complete active profile.
+Its owner published the five directory entries and terminator. The offline test
+supplies the directory tail, its CRC and the disabled pages to form a complete test snapshot.
+The mouse ran firmware `MPM25.01_B0018` and was paired to a `046d:c547` receiver.
+[SUPERLIGHT capture and DPI writeback](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) ·
+[Format 4 fixture](https://github.com/OpenMouse-Project/mouse-protocol/pull/175) ·
+[Earlier lift-off write error](https://github.com/OpenMouse-Project/mouse-protocol/pull/46)
+
+The G102 LIGHTSYNC variant `046d:c09d` follows the unlisted wired-device path.
+Its public log shows a format 4 descriptor and 255-byte sectors, plus a failed
+button/macro update. Successful binding readback and physical button checks for
+this PID are still needed to document its button behavior. [libratbag issue 1500](https://github.com/libratbag/libratbag/issues/1500)
 
 Read-only 0x8110 metadata and event framing were cross-checked against the
 original protocol observation in libratbag issue
@@ -66,4 +98,5 @@ and [GCC 16.2.0](https://github.com/gcc-mirror/gcc/tree/releases/gcc-16.2.0) sou
 ## Device images
 
 The embedded G502 X LIGHTSPEED top and left-side images were created by Ricky Tian
-and are covered by the project's MIT license.
+and are covered by the project's MIT license. The seven additional mouse illustrations
+in `src/assets/svg/` and their embedded BMP exports are original artwork under the same license.

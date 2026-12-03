@@ -1,7 +1,44 @@
-#include "lgh/windows.hpp"
+#include "guide_window.hpp"
+#include "physical_layout.hpp"
 #include <iostream>
 
 namespace lgh {
+std::vector<ButtonLabel> button_guide_labels(const MouseModel* model, unsigned count) {
+    const bool g304 = model && model->wireless_pid == 0x4074 && count >= 6;
+    const bool g502 = model && model->name.starts_with("G502") && count >= 11;
+    if (!g304 && !g502) {
+        std::vector<ButtonLabel> labels;
+        const auto* layout = physical_layout(model);
+        if (layout && count >= layout->min_buttons) {
+            for (unsigned i = 0; i < layout->min_buttons; ++i) {
+                const std::wstring_view name(layout->names[i]);
+                const int size = WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()),
+                                                     nullptr, 0, nullptr, nullptr);
+                std::string caption(static_cast<std::size_t>(size), ' ');
+                WideCharToMultiByte(CP_UTF8, 0, name.data(), static_cast<int>(name.size()),
+                                    caption.data(), size, nullptr, nullptr);
+                labels.push_back({caption, caption});
+            }
+            return labels;
+        }
+        for (unsigned i = 1; i <= count; ++i)
+            labels.push_back({"User button " + std::to_string(i), "自选按键 " + std::to_string(i) + "（请记下位置，每步选择不同的按键）"});
+        return labels;
+    }
+    std::vector<ButtonLabel> labels{
+        {"Left click", "鼠标左键"}, {"Right click", "鼠标右键"}, {"Wheel click", "滚轮按下（中键）"},
+        {"Thumb BACK (rear)", "侧面后退键（靠后）"},
+        {g304 ? "Thumb FORWARD (front)" : "Thumb FORWARD (middle)", g304 ? "侧面前进键（靠前）" : "侧面前进键（拇指区域中间）"}};
+    if (g304) labels.push_back({"DPI cycle (top)", "顶部 DPI 键（滚轮后方）"});
+    else labels.insert(labels.end(), {
+        {"DPI SHIFT (front protruding thumb button)", "DPI Shift 键（拇指区域最前方）"},
+        {"Wheel tilt LEFT", "滚轮向左倾斜"}, {"Wheel tilt RIGHT", "滚轮向右倾斜"},
+        {"Volume UP (upper small button next to left click)", "左键左侧靠前的小按键"},
+        {"Volume DOWN (lower small button next to left click)", "左键左侧靠后的小按键"},
+        {"Profile CYCLE (top button behind wheel)", "顶部配置键（滚轮后方）"}});
+    return labels;
+}
+
 /** 诊断命令独占的控制台输出。图形配置程序不需要链接这段限时监听与输出代码。 */
 void HidDevice::observe_buttons(unsigned seconds) {
     require(seconds>0 && seconds<=60,"Observation duration must be 1..60 seconds");

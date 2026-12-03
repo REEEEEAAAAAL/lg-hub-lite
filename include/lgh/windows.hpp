@@ -9,8 +9,8 @@ struct HidCollection {
     std::wstring interface_id; // 父接口 ID，只用于配对同设备集合；鼠标身份仍由 HID++ 读取。
 };
 std::vector<HidCollection> enumerate_hid();
-/** 识别 G502 的直连 USB 端点和可转发 HID++ 的 LIGHTSPEED/POWERPLAY 接收器。 */
-std::optional<Connection> g502_usb_connection(std::uint16_t vid, std::uint16_t pid);
+/** 识别已支持鼠标的直连 USB 端点和可转发 HID++ 的 LIGHTSPEED/POWERPLAY 接收器。 */
+std::optional<Connection> mouse_usb_connection(std::uint16_t vid, std::uint16_t pid);
 std::optional<HidCollection> find_short_collection(const HidCollection&, const std::vector<HidCollection>&);
 std::unique_ptr<Transport> open_hid(const HidCollection&);
 struct BatteryStatus {
@@ -29,8 +29,8 @@ class HidDevice : public Device {
 public:
     HidDevice(HidCollection collection, std::uint8_t index);
     Snapshot read() override;
-    /** 发现设备时先确认型号，避免读取同一接收器上其他设备的板载数据。 */
-    Snapshot read_supported();
+    /** 仅供只读诊断，允许读取尚未支持的格式和端点。 */
+    Snapshot read_diagnostic();
     /**
      * 核对板载模式、生效槽位和 DPI 档位。已知配置沿用上次读取的板载字节，
      * 新槽位缺少缓存时才重新读取。调用方在写入前仍须核对完整板载数据。
@@ -45,11 +45,14 @@ public:
     std::optional<std::uint16_t> set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
                                                  bool restoring);
     ButtonInfo button_info();
+    /** 按配对设备的型号选择实体按键提示，同一接收器 PID 可用于不同鼠标。 */
+    const MouseModel* button_model();
     // 仅供验收暂时开启实体键报告。调用方负责在结束时关闭报告。
     void set_button_reports(std::uint8_t feature,bool enabled);
     // 限时被动接收；不启动设备 spy。结束后关闭会话，再次操作须 reconnect()。
     void observe_buttons(unsigned seconds);
-    std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds);
+    std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds,
+                                           const std::function<void()>& ready, const std::atomic_bool& cancel);
     void write_sector(std::uint16_t, const Bytes&) override;
     void write_profile_directory(const Bytes&) override;
     void activate(std::uint16_t, std::optional<std::uint8_t>) override;

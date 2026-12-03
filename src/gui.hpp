@@ -1,5 +1,7 @@
 #pragma once
 #include "gui_backend.hpp"
+#include "physical_layout.hpp"
+#include "window_theme.hpp"
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -94,6 +96,8 @@ struct Window {
     std::wstring evidence_note;
     bool importing_evidence = false;
     std::wstring evidence_import_error;
+    std::vector<std::pair<Bytes, Bytes>> confirmed_unlisted_writes;
+    std::function<int(std::wstring_view, std::wstring_view)> confirm_override;
     std::optional<std::uint16_t> damaged;
     std::uint16_t sector = 0;
     std::optional<EditorDraft> draft;
@@ -106,11 +110,8 @@ struct Window {
     Tone tone = Tone::normal;
     bool status_warning = false;
 
-    struct Palette {
-        COLORREF bg, panel, dpi_panel, dpi_card, plot, dpi_plot, field, raised, read_only, border, divider, text, secondary, disabled;
-        COLORREF accent, on_accent, accent_bg, hover, pressed, warning, ok;
-        bool high_contrast;
-    } color{};
+    using Palette = gui::Palette;
+    Palette color{};
     std::array<HWND, 220> controls{};
     HWND title{}, summary{}, battery{}, battery_icon{}, device_label{}, profile_label{},
          message{}, page_title{}, page_hint{}, dpi_track{}, mouse_body{},
@@ -124,7 +125,10 @@ struct Window {
     int scroll_x = 0, scroll_y = 0, wheel_delta = 0;
     bool updating_scrollbars = false;
     HBRUSH bg_brush{}, panel_brush{}, dpi_panel_brush{}, field_brush{};
+    DiagramKind photo_kind = DiagramKind::none, layout_kind = DiagramKind::none;
+    MouseView layout_mouse_view = MouseView::top;
     std::array<HBITMAP, 2> photos{};
+    void release_photos();
     std::vector<std::uint16_t> profiles;
     std::vector<std::uint8_t> dpi_slots;
     std::vector<Action> actions;
@@ -213,6 +217,7 @@ struct Window {
     void finish_update();
     void save(bool exit = false);
     void restore();
+    bool confirm_unlisted_write();
     void discard();
     void adopt(std::optional<std::size_t> index, std::uint16_t preferred_sector = 0);
     void set_profile(std::uint16_t target);

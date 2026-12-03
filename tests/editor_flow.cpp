@@ -1,4 +1,6 @@
 #include "../src/gui.hpp"
+#include "../src/guide_window.hpp"
+#include <cstring>
 #include <cmath>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -47,10 +49,11 @@ Snapshot sample() {
 }
 
 Evidence proof(const Snapshot& s) {
-    auto wired = s, wireless = s;
-    wired.connection = Connection::wired;
-    wireless.connection = Connection::wireless;
-    return {wired, wireless, {0, 1}, {{ActionKind::disabled}}, true};
+    const auto links = link_support(s.identity);
+    auto first = s, second = s;
+    first.connection = links == LinkSupport::receiver_only ? Connection::wireless : Connection::wired;
+    second.connection = links == LinkSupport::wired_only ? Connection::wired : Connection::wireless;
+    return {first, second, {0, 1}, {{ActionKind::disabled}}, true};
 }
 ConnectedDevice target(const Snapshot& s) {
     return {{L"test-path", 0x046d, 0xc547, 0xff00, 2, 20, 20, L"fixture"}, 1, s};
@@ -167,16 +170,27 @@ void read(Window& app, Snapshot snapshot, bool conflict = false) {
     complete(app, ReadOutcome{Scan{{target(snapshot)}, conflict, {}}, proof(sample()), {}});
 }
 
-/** 两张实物图都须以透明竖图嵌入 EXE。检查资源能由正式绘制路径使用的 Win32 API 加载。 */
+/** 全部实物图和插画都须以预乘透明竖图嵌入 EXE。检查资源能由正式绘制路径使用的 Win32 API 加载。 */
 void check_photos() {
-    for (int id : {201, 202}) {
+    for (int id = 201; id <= 216; ++id) {
         const auto photo = static_cast<HBITMAP>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id),
                                                           IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
         BITMAP bitmap{};
         const auto loaded = photo && GetObjectW(photo, sizeof(bitmap), &bitmap) == sizeof(bitmap);
-        if (photo) DeleteObject(photo);
-        check(loaded && bitmap.bmWidth > 0 && bitmap.bmHeight > bitmap.bmWidth && bitmap.bmBitsPixel == 32,
-              "A vertical mouse photo is missing or has the wrong bitmap format");
+        check(loaded && bitmap.bmWidth > 0 && bitmap.bmHeight > bitmap.bmWidth && bitmap.bmBitsPixel == 32 &&
+              bitmap.bmBits, "A vertical mouse diagram is missing or has the wrong bitmap format");
+        bool clear = false, edge = false, opaque = false;
+        const auto* pixels = static_cast<const RGBQUAD*>(bitmap.bmBits);
+        for (long i = 0; i < bitmap.bmWidth * bitmap.bmHeight; ++i) {
+            const auto& px = pixels[i];
+            const auto alpha = px.rgbReserved;
+            check(std::max({px.rgbBlue, px.rgbGreen, px.rgbRed}) <= alpha, "Bitmap has straight-alpha pixels");
+            clear |= alpha == 0;
+            opaque |= alpha == 255;
+            edge |= alpha > 0 && alpha < 255;
+        }
+        DeleteObject(photo);
+        check(clear && edge && opaque, "Diagram must include transparent margins and antialiased edges");
     }
 }
 
@@ -702,8 +716,234 @@ void check_native_controls() {
     choose_device(1);
     check(app.selected == 1 && app.base->snapshot.identity == other.identity, "The selector did not adopt the chosen mouse");
     SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
-    check(!shown(app.mouse_body) && shown(app.control(slot_id)), "The other model should use protocol slots");
+    check(shown(app.mouse_body) && shown(app.control(slot_id)), "Legacy G502 should show a diagram and its slot list");
+    auto slot_entry = [&](unsigned index) {
+        wchar_t buf[128]{};
+        SendMessageW(app.control(slot_id), CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(buf));
+        return std::wstring(buf);
+    };
+    check(slot_entry(0) == L"左键 · 左键点击" &&
+          slot_entry(4).starts_with(L"侧面前进键 (G5) · ") &&
+          slot_entry(5).starts_with(L"侧面狙击键 (DPI Shift) · ") &&
+          slot_entry(9).starts_with(L"滚轮右倾 · ") &&
+          slot_entry(10).starts_with(L"滚轮左倾 · "),
+          "G502 HERO dropdown should map legacy 0x8100 slot order to physical keys");
     choose_device(0);
+
+    // 校验其余未实测型号在映射页上的物理按键表与回退路径。
+    struct PhysicalExpectation {
+        const char* name;
+        std::array<std::uint8_t, 6> model_id;
+        std::uint8_t format;
+        std::uint8_t button_count;
+        Connection connection;
+        bool expects_diagram;
+        unsigned check_slot;
+        const wchar_t* expected_prefix;
+        const wchar_t* expected_callout;
+    };
+    constexpr PhysicalExpectation expectations[]{
+        {"Logitech G502 X PLUS", {0x40, 0x99, 0xc0, 0x95, 0, 0}, 5, 11, Connection::wired, true, 9, L"左键旁上键 (G8) · ", L"左键旁上键"},
+        {"Logitech G502 X", {0xc0, 0x99, 0, 0, 0, 0}, 4, 11, Connection::wired, true, 10, L"左键旁下键 (G7) · ", L"左键旁下键"},
+        {"Logitech G502 X PLUS Millennium Falcon", {0x40, 0xb2, 0xc0, 0x9e, 0, 0}, 5, 11, Connection::wired, true, 9, L"左键旁上键 (G8) · ", L"左键旁上键"},
+        {"G502 LIGHTSPEED Wireless", {0x40, 0x7f, 0xc0, 0x8d, 0, 0}, 3, 11, Connection::wired, true, 4, L"侧面前进键 (G5) · ", nullptr},
+        {"G502 Proteus Core", {0xc0,0x7d,0,0,0,0}, 1, 11, Connection::wired, true, 0, L"左键 · ", nullptr},
+        {"G502 Proteus Spectrum", {0xc3,0x32,0,0,0,0}, 2, 11, Connection::wired, true, 0, L"左键 · ", nullptr},
+        {"PRO X SUPERLIGHT 2 chassis", {0x40,0xa9,0xc0,0x9b,0,0}, 5, 5, Connection::wired, true, 3, L"后侧键 · ", nullptr},
+        {"PRO X SUPERLIGHT", {0x40, 0x93, 0xc0, 0x94, 0, 0}, 3, 5, Connection::wired, true, 4, L"前侧键 · ", nullptr},
+        {"G PRO Wireless", {0x40, 0x79, 0xc0, 0x88, 0, 0}, 2, 8, Connection::wired, true, 5, L"底部 DPI 键 · ", nullptr},
+        {"G703 Wireless Gaming Mouse", {0x40, 0x70, 0xc0, 0x87, 0, 0}, 2, 6, Connection::wired, true, 5, L"顶部 DPI 键 · ", nullptr},
+        {"G102 LIGHTSYNC Gaming Mouse", {0xc0, 0x92, 0, 0, 0, 0}, 4, 6, Connection::wired, true, 3, L"后侧键 · ", nullptr},
+        {"G903 LIGHTSPEED w/ HERO", {0x40, 0x87, 0xc0, 0x91, 0, 0}, 4, 12, Connection::wired, true, 7, L"顶部 DPI- 键 · ", nullptr},
+        {"G903 LIGHTSPEED w/ HERO", {0x40, 0x87, 0xc0, 0x91, 0, 0}, 4, 12, Connection::wired, true, 11, L"保留槽位 11（无实体键） · ", nullptr},
+        {"G604 LIGHTSPEED", {0x40, 0x85, 0, 0, 0, 0}, 3, 16, Connection::wireless, true, 3, L"拇指键 G4（下排前） · ", nullptr},
+        {"G604 LIGHTSPEED", {0x40, 0x85, 0, 0, 0, 0}, 3, 16, Connection::wireless, true, 10, L"左键旁上键 (DPI+) · ", nullptr},
+        {"G604 LIGHTSPEED", {0x40, 0x85, 0, 0, 0, 0}, 3, 16, Connection::wireless, true, 13, L"保留槽位 13（无实体键） · ", nullptr},
+        {"G502 HERO Custom Firmware", {0xc0, 0x8b, 0, 0, 0, 0}, 2, 9, Connection::wired, false, 0, L"槽位 0 · 左键点击", nullptr},
+    };
+    resize(858, 604, 96);
+    for (const auto& item : expectations) {
+        auto dev = sample();
+        dev.identity = {item.name, {3, 4, 5, 6}, Bytes(item.model_id.begin(), item.model_id.end()), Bytes(16, 0x12)};
+        dev.connection = item.connection;
+        dev.caps.descriptor[1] = item.format;
+        dev.caps.descriptor[5] = item.button_count;
+        auto dev_proof = proof(dev);
+        dev_proof.wired.connection = item.connection;
+        complete(app, ReadOutcome{Scan{{target(dev)}, false, {}}, dev_proof, {}});
+        SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+        check(shown(app.mouse_body) == item.expects_diagram, "Unexpected diagram visibility for model layout");
+        check(slot_entry(item.check_slot).starts_with(item.expected_prefix),
+              "Mapped dropdown did not display the verified physical button label");
+        if (item.expected_callout) {
+            check(caption(app.control(diagram_first + static_cast<int>(item.check_slot))) == item.expected_callout,
+                  "G502 X family diagram callout should distinguish factory G7/G8 labels");
+        }
+        if (item.expects_diagram) {
+            // SVG 视口中的实体键中心独立于生产热点表。实际加载的资源、坐标、控件均须对应当前模具。
+            struct Probe { unsigned slot; int x, y; };
+            struct Chassis { int resource, count; Probe top, side; };
+            Chassis chassis{};
+            switch (item.model_id[1]) {
+            case 0x7d: case 0x32: case 0x7f: chassis = {203, 11, {10,62,54}, {5,24,62}}; break;
+            case 0x92: chassis = {205, 6, {5,64,83}, {4,42,75}}; break;
+            case 0x70: chassis = {207, 6, {5,64,83}, {3,51,109}}; break;
+            case 0x93: case 0xa9: chassis = {209, 5, {2,64,42}, {3,47,109}}; break;
+            case 0x79: chassis = {211, 8, {5,112,193}, {3,47,109}}; break;
+            case 0x87: chassis = {213, 11, {8,64,110}, {6,87,75}}; break;
+            case 0x85: chassis = {215, 13, {12,82,54}, {8,51,123}}; break;
+            }
+            if (chassis.resource) {
+                check(app.slot < static_cast<unsigned>(chassis.count) && shown(app.control(diagram_first + static_cast<int>(app.slot))),
+                      "Changing chassis should reveal the selected physical button");
+                std::array<unsigned, 13> seen{};
+                for (const bool side : {false, true}) {
+                    const auto view = side ? MouseView::side : MouseView::top;
+                    SendMessageW(app.control(side ? side_view_id : top_view_id), BM_CLICK, 0, 0);
+                    check(app.mouse_view == view, "Native view button did not switch diagram");
+                    const auto ref = static_cast<HBITMAP>(LoadImageW(app.instance,
+                        MAKEINTRESOURCEW(chassis.resource + int(side)), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
+                    BITMAP bitmap{}, expected{};
+                    check(GetObjectW(app.mouse_photo(), sizeof(bitmap), &bitmap) && GetObjectW(ref, sizeof(expected), &expected) &&
+                          bitmap.bmWidth == expected.bmWidth && bitmap.bmHeight == expected.bmHeight &&
+                          std::memcmp(bitmap.bmBits, expected.bmBits, static_cast<size_t>(bitmap.bmWidthBytes * bitmap.bmHeight)) == 0,
+                          "Switching model or view left a stale bitmap in the editor");
+                    DeleteObject(ref);
+                    std::vector<RECT> labels;
+                    const auto canvas = bounds(app.mouse_body);
+                    for (int i = 0; i < 13; ++i) {
+                        const auto button = app.control(diagram_first + i);
+                        if (!shown(button)) continue;
+                        ++seen.at(i);
+                        const auto box = bounds(button);
+                        RECT overlap{};
+                        check(box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top &&
+                              box.bottom <= canvas.bottom, "Diagram label extends beyond canvas");
+                        for (const auto& other_box : labels)
+                            check(!IntersectRect(&overlap, &box, &other_box), "Diagram labels overlap");
+                        labels.push_back(box);
+                        SendMessageW(button, BM_CLICK, 0, 0);
+                        check(app.slot == static_cast<unsigned>(i), "Callout selected another slot");
+                        SendMessageW(app.control(action_id), CB_SHOWDROPDOWN, FALSE, 0);
+                    }
+                    const auto probe = side ? chassis.side : chassis.top;
+                    RECT area{};
+                    GetClientRect(app.mouse_body, &area);
+                    const int top = MulDiv(1, area.bottom, 184), bottom = MulDiv(181, area.bottom, 184);
+                    const int height = bottom - top, width = MulDiv(height, bitmap.bmWidth, bitmap.bmHeight);
+                    const int center = (MulDiv(113, area.right, 400) + MulDiv(285, area.right, 400)) / 2;
+                    const auto hit = [&](Probe key) {
+                        const int x = center - width / 2 + MulDiv(key.x * 2, width, bitmap.bmWidth);
+                        const int y = top + MulDiv(key.y, height, 220);
+                        app.slot = 0;
+                        SendMessageW(app.mouse_body, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+                        check(app.slot == key.slot, "Physical hotspot selected another slot");
+                        SendMessageW(app.control(action_id), CB_SHOWDROPDOWN, FALSE, 0);
+                    };
+                    hit(probe);
+                    if (chassis.resource == 211 && !side) {
+                        hit({6,117,110});
+                        hit({7,117,84});
+                    }
+                    if (chassis.resource == 215 && side) {
+                        for (unsigned column = 0; column < 3; ++column) {
+                            const int y = 65 + 29 * static_cast<int>(column);
+                            hit({3 + column,29,y});
+                            hit({6 + column,51,y});
+                        }
+                    }
+                    // 从另一视图用下拉框重新选中同一实体键，也应自动回到它所在的视图。
+                    SendMessageW(app.control(side ? top_view_id : side_view_id), BM_CLICK, 0, 0);
+                    SendMessageW(app.control(slot_id), CB_SETCURSEL, probe.slot, 0);
+                    app.input(slot_id, CBN_SELCHANGE);
+                    check(app.mouse_view == view && app.slot == probe.slot, "Slot selector did not reveal its physical view");
+                }
+                for (int i = 0; i < 13; ++i)
+                    check(seen.at(i) == unsigned(i < chassis.count), "Missing, duplicate or reserved diagram hot spot");
+            }
+        }
+        if (item.button_count == 9) {
+            check(caption(app.page_hint) == L"从下拉列表选择板载槽位与当前功能。",
+                  "Unexpected button count should fall back to generic slot hint");
+        }
+    }
+    complete(app, ReadOutcome{Scan{{target(sample())}, false, {}}, proof(sample()), {}});
+    SendMessageW(app.control(dpi_tab), BM_CLICK, 0, 0);
+
+    struct ModelCaption { std::uint16_t pid; const char* reported; const wchar_t* expected; };
+    constexpr ModelCaption captions[]{
+        {0x4074, "G304 Lightspeed Wireless Gaming Mouse", L"G304 LIGHTSPEED"},
+        {0x4074, "G305 Lightspeed Wireless Gaming Mouse", L"G305 LIGHTSPEED"},
+        {0x4074, "Lightspeed Wireless Gaming Mouse", L"G304/G305 LIGHTSPEED"},
+        {0xc092, "G102 LIGHTSYNC Gaming Mouse", L"G102 LIGHTSYNC"},
+        {0xc092, "Logitech G203 LIGHTSYNC Gaming Mouse", L"G203 LIGHTSYNC"},
+        {0xc092, "LIGHTSYNC Gaming Mouse", L"G102/G203 LIGHTSYNC"},
+        {0xc092, "G2030 LIGHTSYNC Gaming Mouse", L"G102/G203 LIGHTSYNC"},
+    };
+    auto shared_model = sample();
+    shared_model.identity.unit_id = {2, 3, 4, 5};
+    for (const auto& model_caption : captions) {
+        shared_model.identity.model_id = {static_cast<std::uint8_t>(model_caption.pid >> 8),
+            static_cast<std::uint8_t>(model_caption.pid), 0, 0, 0, 0};
+        shared_model.connection = model_caption.pid == 0xc092 ? Connection::wired : Connection::wireless;
+        shared_model.identity.name = model_caption.reported;
+        complete(app, ReadOutcome{Scan{{target(sample()), target(shared_model)}, false, {}}, proof(sample()), {}});
+        SendMessageW(selector, CB_GETLBTEXT, 1, reinterpret_cast<LPARAM>(option));
+        const auto suffix = shared_model.connection == Connection::wired ? L" · USB" : L" · 接收器";
+        check(std::wstring_view(option) == std::wstring(L"2. ") + model_caption.expected + suffix,
+              "The selector should distinguish device names that share a model ID");
+        choose_device(1);
+        check(caption(app.title) == model_caption.expected, "The title should show the selected model name");
+        choose_device(0);
+    }
+
+    auto g304 = sample();
+    g304.identity = {"G304 Lightspeed Wireless Gaming Mouse", {2, 3, 4, 5}, {0x40, 0x74, 0, 0, 0, 0}, Bytes(16, 0x12)};
+    g304.connection = Connection::wireless;
+    g304.caps.descriptor[5] = 6;
+    auto& g304_p1 = g304.sectors.at(1);
+    const std::array<std::array<std::uint8_t, 4>, 6> g304_bindings{{
+        {0x80, 1, 0, 1}, {0x80, 1, 0, 2}, {0x80, 1, 0, 4},
+        {0x80, 1, 0, 8}, {0x80, 1, 0, 16}, {0x90, 5, 0, 0}
+    }};
+    for (std::size_t i = 0; i < g304_bindings.size(); ++i)
+        std::copy(g304_bindings[i].begin(), g304_bindings[i].end(), g304_p1.begin() + 32 + 4 * i);
+    seal(g304_p1);
+    auto g304_proof = proof(g304);
+    g304_proof.wired.connection = Connection::wireless;
+    g304_proof.verified_buttons = {1, 2, 3, 4, 5};
+    complete(app, ReadOutcome{Scan{{target(g304)}, false, {}}, g304_proof, {}});
+    SendMessageW(app.control(mapping_tab), BM_CLICK, 0, 0);
+    check(shown(app.mouse_body) && !shown(app.control(top_view_id)) && !shown(app.control(side_view_id)),
+          "G304 mapping page should show a single-view schematic");
+    check(shown(app.control(diagram_first + 3)) && !shown(app.control(diagram_first + 6)) &&
+          caption(app.control(diagram_first + 3)) == L"后侧键" &&
+          caption(app.control(diagram_first + 4)) == L"前侧键" &&
+          caption(app.control(diagram_first + 5)) == L"顶部 DPI 键",
+          "G304 schematic should expose its 6 physical button callouts");
+    check(slot_entry(3) == L"后侧键 · 后退", "G304 dropdown should show physical name and binding");
+    const auto g304_callout = app.control(diagram_first + 3);
+    check(hit_center(g304_callout) == g304_callout, "G304 canvas intercepted the callout");
+    SendMessageW(g304_callout, BM_CLICK, 0, 0);
+    check(app.slot == 3 && SendMessageW(app.control(action_id), CB_GETDROPPEDSTATE, 0, 0),
+          "Clicking the G304 callout did not select the slot");
+    SendMessageW(app.control(action_id), CB_SHOWDROPDOWN, FALSE, 0);
+    app.draft->set_binding(3, Action{ActionKind::disabled});
+    app.render();
+    check(slot_entry(3) == L"后侧键 · 后退 · 已改", "Edited G304 slot should display modified marker");
+    {
+        const auto box = bounds(app.mouse_body);
+        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
+        HBITMAP bmp = CreateCompatibleBitmap(sdc, box.right - box.left, box.bottom - box.top);
+        const auto old = SelectObject(mdc, bmp);
+        app.paint_mouse(app.mouse_body, mdc);
+        SelectObject(mdc, old);
+        DeleteObject(bmp);
+        DeleteDC(mdc);
+        ReleaseDC(nullptr, sdc);
+    }
+    app.discard();
+    complete(app, ReadOutcome{Scan{{target(sample())}, false, {}}, proof(sample()), {}});
     SendMessageW(app.control(rate_tab), BM_CLICK, 0, 0);
 
     const auto gear = app.control(settings_id), close = app.control(close_action_id), startup = app.control(startup_id);
@@ -1075,12 +1315,35 @@ void check_evidence_record_names() {
     const auto current = backend->load_evidence(dir);
     check(current.verified_buttons == std::vector<unsigned>{2},
           "Live backend should prefer validation.txt over legacy acceptance.txt");
+
+    const auto receiver_dir = dir / L"receiver-only";
+    std::filesystem::create_directory(receiver_dir);
+    std::filesystem::copy_file(dir / L"validation.txt", receiver_dir / L"validation.txt");
+    wireless.identity.model_id = {0x40, 0x74, 0, 0, 0, 0};
+    wireless.identity.name = "G304 LIGHTSPEED";
+    write_snapshot(receiver_dir / L"wireless.lghsnap", wireless);
+    // 两次有效采集的存储相同，运行 DPI 可以不同，用它确认第二份文件确实被读入。
+    auto repeat = wireless;
+    repeat.current_dpi = 800;
+    write_snapshot(receiver_dir / L"wireless-repeat.lghsnap", repeat);
+    const auto receiver = backend->load_evidence(receiver_dir);
+    check(receiver.wired == wireless && receiver.second == repeat &&
+          receiver.verified_buttons == std::vector<unsigned>{2},
+          "Live backend should load both independent receiver captures and their validation record");
 }
 }
 
 int main() {
     try {
         check_photos();
+        for (const auto& layout : physical_layouts) {
+            Identity id;
+            id.model_id = {static_cast<std::uint8_t>(layout.wireless_pid >> 8), static_cast<std::uint8_t>(layout.wireless_pid),
+                           static_cast<std::uint8_t>(layout.usb_pid >> 8), static_cast<std::uint8_t>(layout.usb_pid), 0, 0};
+            const auto labels = button_guide_labels(mouse_model(id), static_cast<unsigned>(layout.names.size()));
+            check(labels.size() == layout.min_buttons && !labels.front().id.starts_with("User button"),
+                  "Native guide should name only physical buttons on catalogued mice");
+        }
         check_evidence_record_names();
         check_dpi_preview();
         check_dpi_recovery(true);
@@ -1136,6 +1399,101 @@ int main() {
         damaged.sectors.at(1)[20] ^= 1;
         read(app, damaged);
         check(app.damaged == 1 && !app.draft && app.access_issue().empty(), "Repairable CRC did not offer guarded restore");
+
+        {
+            // 未收录但兼容的鼠标允许解锁写入，但回退到槽位编号列表，并在导入验证目录与首次写入时各弹窗确认一次。
+            auto unlisted = sample();
+            unlisted.identity.name = "USB Gaming Mouse";
+            unlisted.identity.unit_id = {0xaa, 0xbb, 0xcc, 0xdd};
+            unlisted.identity.model_id = {0xc0, 0x7e, 0, 0, 0, 0};
+            unlisted.connection = Connection::wired;
+            unlisted.caps.descriptor[1] = 2;
+
+            Backend unlisted_backend;
+            unlisted_backend.saved = unlisted;
+            unlisted_backend.sensor = unlisted.current_dpi;
+            const auto instance = GetModuleHandleW(nullptr);
+            Window uapp(instance, unlisted_backend);
+            INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
+            InitCommonControlsEx(&common);
+            uapp.hwnd = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 1048, 763,
+                                        nullptr, nullptr, instance, nullptr);
+            check(uapp.hwnd != nullptr, "Cannot create unlisted fixture window");
+            struct FixtureWindow { HWND handle; ~FixtureWindow() { DestroyWindow(handle); } } fixture{uapp.hwnd};
+            SetWindowSubclass(uapp.hwnd, forward_editor_commands, 1, reinterpret_cast<DWORD_PTR>(&uapp));
+            uapp.theme();
+            uapp.create_view();
+
+            complete(uapp, ReadOutcome{Scan{{target(unlisted)}, false, {}}, {}, {}});
+            SendMessageW(uapp.control(mapping_tab), BM_CLICK, 0, 0);
+            wchar_t slot_buf[128]{};
+            SendMessageW(uapp.control(slot_id), CB_GETLBTEXT, 0, reinterpret_cast<LPARAM>(slot_buf));
+            check(std::wstring(slot_buf).rfind(L"槽位 0 · ", 0) == 0 &&
+                  (GetWindowLongPtrW(uapp.mouse_body, GWL_STYLE) & WS_VISIBLE) == 0,
+                  "Unlisted mouse should fall back to numbered slots without a device diagram");
+
+            unsigned prompts = 0;
+            int next_reply = IDCANCEL;
+            uapp.confirm_override = [&](std::wstring_view, std::wstring_view) { ++prompts; return next_reply; };
+
+            const std::filesystem::path unlisted_dir{L"fixture\\unlisted-wired"};
+            uapp.importing_evidence = true;
+            complete(uapp, ImportedEvidence{proof(unlisted), unlisted_dir, true});
+            check(prompts == 1 && !uapp.evidence && uapp.evidence_path.empty() &&
+                  uapp.confirmed_unlisted_writes.empty(),
+                  "Canceling unlisted validation folder confirmation should keep previous state intact");
+
+            next_reply = IDYES;
+            uapp.importing_evidence = true;
+            complete(uapp, ImportedEvidence{proof(unlisted), unlisted_dir, true});
+            check(prompts == 2 && uapp.evidence && uapp.evidence_path == unlisted_dir &&
+                  uapp.confirmed_unlisted_writes.empty(),
+                  "Confirming unlisted validation folder should adopt evidence without waiving first-save prompt");
+
+            next_reply = IDCANCEL;
+            uapp.draft->rate_hz = 500;
+            uapp.save();
+            check(prompts == 3 && !uapp.worker.joinable() && !unlisted_backend.last_write &&
+                  uapp.confirmed_unlisted_writes.empty(),
+                  "Canceling first-save confirmation must block writing to an unlisted mouse");
+
+            next_reply = IDYES;
+            uapp.save();
+            while (uapp.worker.joinable()) uapp.accept_result();
+            check(prompts == 4 && unlisted_backend.last_write && !uapp.dirty() &&
+                  uapp.confirmed_unlisted_writes.size() == 1,
+                  "Confirming first save should write to an unlisted mouse and cache confirmation");
+
+            uapp.draft->rate_hz = 250;
+            uapp.save();
+            while (uapp.worker.joinable()) uapp.accept_result();
+            check(prompts == 4 && unlisted_backend.last_write &&
+                  unlisted_backend.last_write->patch.rate_hz == 250 && !uapp.dirty(),
+                  "Subsequent saves on the same unlisted mouse should not prompt again");
+
+            auto unlisted2 = unlisted;
+            unlisted2.identity.unit_id = {0x11, 0x22, 0x33, 0x44};
+            unlisted_backend.saved = unlisted2;
+            unlisted_backend.sensor = unlisted2.current_dpi;
+            complete(uapp, ReadOutcome{Scan{{target(unlisted2)}, false, {}}, proof(unlisted2), {}});
+            next_reply = IDCANCEL;
+            uapp.switch_runtime(1, 2);
+            check(prompts == 5 && !uapp.worker.joinable() && uapp.confirmed_unlisted_writes.size() == 1,
+                  "Tray selection must respect a new device's first-write cancellation");
+            next_reply = IDYES;
+            uapp.draft->rate_hz = 500;
+            uapp.save();
+            while (uapp.worker.joinable()) uapp.accept_result();
+            check(prompts == 6 && uapp.confirmed_unlisted_writes.size() == 2 && !uapp.dirty(),
+                  "A different unlisted mouse unit_id should require its own first-save confirmation");
+            uapp.confirmed_unlisted_writes.clear();
+            uapp.confirm_override = [&](std::wstring_view, std::wstring_view) {
+                uapp.base.reset();
+                return IDYES;
+            };
+            check(!uapp.confirm_unlisted_write() && uapp.confirmed_unlisted_writes.empty(),
+                  "Disconnecting while the confirmation is open must invalidate consent");
+        }
 
         std::cout << "Editor read, draft, conflict, write and recovery transitions passed\n";
     } catch (const std::exception& e) {

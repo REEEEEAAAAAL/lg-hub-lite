@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="440" viewBox="0 0 128 220">
+  <title>g903 top</title>
+  <defs>
+    <linearGradient id="shell" x2=".91" y2=".8"><stop stop-color="#778490"/><stop offset=".38" stop-color="#53606d"/><stop offset=".78" stop-color="#323d49"/><stop offset="1" stop-color="#202a34"/></linearGradient>
+    <linearGradient id="key" x2=".92" y2=".55"><stop stop-color="#97a3ad"/><stop offset=".28" stop-color="#77848f"/><stop offset="1" stop-color="#454f5c"/></linearGradient>
+    <linearGradient id="grip" x2="1" y2=".3"><stop stop-color="#242f3a"/><stop offset=".7" stop-color="#424f5a"/><stop offset="1" stop-color="#2b3540"/></linearGradient>
+    <linearGradient id="metal"><stop stop-color="#4c5762"/><stop offset=".25" stop-color="#a5b4bc"/><stop offset=".54" stop-color="#d1dbdf"/><stop offset=".83" stop-color="#78858f"/><stop offset="1" stop-color="#36404c"/></linearGradient>
+  </defs>
+  <g id="housing">
+    <path d="M12 11 L46 3 58 9 70 9 82 3 116 11 122 54 115 100 123 145 116 183 89 210 64 218 39 210 12 183 5 145 13 100 6 54Z" fill="url(#shell)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="palm-facets">
+    <path d="M14 112 L38 132 56 191 64 211 37 196 12 171Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M114 112 L90 132 72 191 64 211 91 196 116 171Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M35 119 L64 131 93 119 79 175 64 204 49 175Z" fill="url(#shell)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="primary-buttons">
+    <path d="M13 13 L45 5 54 11 52 65 41 92 27 110 11 76Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M115 13 L83 5 74 11 76 65 87 92 101 110 117 76Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="scroll-wheel">
+    <rect x="53" y="21" width="22" height="48" rx="10" fill="#202a33" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="56" y="24" width="16" height="39" rx="8" fill="url(#metal)" stroke="#242d37" stroke-width="1.3"/>
+    <path d="M58 29 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 34 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 39 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 44 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 49 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 54 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M58 59 q6 2 12 0" fill="none" stroke="#596672" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M55.5 32 v22 M72.5 32 v22" fill="none" stroke="#bbc7cc" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="open-wheel">
+    <path d="M58 34 Q59 27 61 29 L61 56 Q59 59 58 52Z" fill="#202a33" stroke="#929ea4" stroke-width="0.7" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M70 34 Q69 27 67 29 L67 56 Q69 59 70 52Z" fill="#202a33" stroke="#929ea4" stroke-width="0.7" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="mechanical-mode">
+    <rect x="58" y="73" width="12" height="12" rx="3" fill="url(#grip)" stroke="#242d37" stroke-width="1.3"/>
+    <path d="M61 78 h6" fill="none" stroke="#a2b2bc" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="dpi-pair">
+    <rect x="53" y="90" width="22" height="10" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="53" y="105" width="22" height="10" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+    <path d="M61 95 h6 M61 110 h6 M64 107 v6" fill="none" stroke="#c0cbd2" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="detachable-buttons">
+    <rect x="8" y="74" width="6" height="21" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="8" y="99" width="6" height="22" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="114" y="74" width="6" height="21" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+    <rect x="114" y="99" width="6" height="22" rx="3" fill="url(#key)" stroke="#242d37" stroke-width="1.3"/>
+  </g>
+  <path d="M70 162 a9 9 0 1 0 2 9 h-9 v-3 h11" fill="none" stroke="#9ac3cc" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

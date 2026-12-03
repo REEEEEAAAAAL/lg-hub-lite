@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="440" viewBox="0 0 90 220">
+  <title>g604 left</title>
+  <defs>
+    <linearGradient id="shell" x2=".91" y2=".8"><stop stop-color="#778490"/><stop offset=".38" stop-color="#53606d"/><stop offset=".78" stop-color="#323d49"/><stop offset="1" stop-color="#202a34"/></linearGradient>
+    <linearGradient id="key" x2=".92" y2=".55"><stop stop-color="#97a3ad"/><stop offset=".28" stop-color="#77848f"/><stop offset="1" stop-color="#454f5c"/></linearGradient>
+    <linearGradient id="grip" x2="1" y2=".3"><stop stop-color="#242f3a"/><stop offset=".7" stop-color="#424f5a"/><stop offset="1" stop-color="#2b3540"/></linearGradient>
+    <linearGradient id="metal"><stop stop-color="#4c5762"/><stop offset=".25" stop-color="#a5b4bc"/><stop offset=".54" stop-color="#d1dbdf"/><stop offset=".83" stop-color="#78858f"/><stop offset="1" stop-color="#36404c"/></linearGradient>
+  </defs>
+  <g id="side-housing">
+    <path d="M13 4 Q26 0 33 16 C42 43 84 81 86 125 C88 151 77 194 40 212 Q27 223 12 213 Q4 206 5 184 L5 32 Q5 13 13 4Z" fill="url(#shell)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M11 12 Q6 68 10 122 L10 193 Q10 208 20 211" fill="none" stroke="#929ea6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="front-button-edge">
+    <path d="M17 7 Q26 3 32 19 L48 50 44 55 Q30 30 17 23Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M30 12 Q36 9 39 20 L40 27 35 25Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="side-grip">
+    <path d="M13 49 Q30 52 44 76 Q82 120 77 147 Q73 187 30 207 Q15 209 13 190Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="grip-ribs">
+    <path d="M18 150 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 155 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 160 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 165 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 170 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 175 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 180 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 185 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-29-65">
+    <path d="M20 54 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M21 57 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-51-65">
+    <path d="M42 54 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M43 57 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-29-94">
+    <path d="M20 83 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M21 86 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-51-94">
+    <path d="M42 83 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M43 86 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-29-123">
+    <path d="M20 112 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M21 115 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-51-123">
+    <path d="M42 112 l14 -4 6 5 0 16 -14 5 -6 -4Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M43 115 l13 -4 4 3" fill="none" stroke="#abb7c0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+</svg>

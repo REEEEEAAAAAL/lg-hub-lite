@@ -73,7 +73,21 @@ class WindowsTransport : public Transport {
         return count;
     }
     void prepare_local() {
-        if(input_state_ != InputState::idle) return;
+        if (input_state_ == InputState::pending) {
+            DWORD count = 0;
+            if (GetOverlappedResult(file_, &input_operation_, &count, FALSE)) {
+                input_count_ = count;
+                input_state_ = InputState::ready;
+                return;
+            }
+            const auto error = GetLastError();
+            if (error == ERROR_IO_INCOMPLETE) return;
+            // 发起挂起 ReadFile 的线程退出时，Windows 会以 ERROR_OPERATION_ABORTED 取消该 IRP；
+            // 在发送下次请求前重新发起接收，避免后续读回直接报错。
+            input_state_ = InputState::idle;
+            if (error != ERROR_OPERATION_ABORTED) io_error("Complete HID input", error);
+        }
+        if (input_state_ != InputState::idle) return;
         ResetEvent(input_event_);
         input_operation_={}; input_operation_.hEvent=input_event_;
         input_buffer_.assign(input_size_,0); input_count_=0;
@@ -197,16 +211,20 @@ std::unique_ptr<Transport> open_hid(const HidCollection& collection) {
     return std::make_unique<WindowsTransport>(collection,short_collection ? &*short_collection : nullptr);
 }
 
-std::optional<Connection> g502_usb_connection(std::uint16_t vid, std::uint16_t pid) {
+std::optional<Connection> mouse_usb_connection(std::uint16_t vid, std::uint16_t pid) {
     if (vid != 0x046d) return {};
-    if (g502_model(pid)) return Connection::wired;
+    if (mouse_model(pid)) return Connection::wired;
     // 共享接收器可能配对多种设备，只用作探测入口。具体型号由鼠标的 0x0003 应答决定。
     switch (pid) {
     case 0xc539: case 0xc53a: case 0xc53d: case 0xc53f:
     case 0xc541: case 0xc545: case 0xc547: case 0xc54d:
         return Connection::wireless;
     default:
-        return {};
+        // 允许探测未收录的有线罗技 HID++ 鼠标（0xc0xx–0xcfxx，排除 0xc5xx 接收器段），
+        // 随后在 HID++ 握手阶段根据 0x0003/0x2201/0x8100 过滤键盘、耳机与不兼容型号。
+        return (pid >= 0xc000 && pid <= 0xcfff && (pid & 0xff00) != 0xc500)
+            ? std::optional(Connection::wired)
+            : std::nullopt;
     }
 }
 

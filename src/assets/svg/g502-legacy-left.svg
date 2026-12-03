@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="440" viewBox="0 0 85 220">
+  <title>g502-legacy left</title>
+  <defs>
+    <linearGradient id="shell" x2=".91" y2=".8"><stop stop-color="#778490"/><stop offset=".38" stop-color="#53606d"/><stop offset=".78" stop-color="#323d49"/><stop offset="1" stop-color="#202a34"/></linearGradient>
+    <linearGradient id="key" x2=".92" y2=".55"><stop stop-color="#97a3ad"/><stop offset=".28" stop-color="#77848f"/><stop offset="1" stop-color="#454f5c"/></linearGradient>
+    <linearGradient id="grip" x2="1" y2=".3"><stop stop-color="#242f3a"/><stop offset=".7" stop-color="#424f5a"/><stop offset="1" stop-color="#2b3540"/></linearGradient>
+    <linearGradient id="metal"><stop stop-color="#4c5762"/><stop offset=".25" stop-color="#a5b4bc"/><stop offset=".54" stop-color="#d1dbdf"/><stop offset=".83" stop-color="#78858f"/><stop offset="1" stop-color="#36404c"/></linearGradient>
+  </defs>
+  <g id="side-housing">
+    <path d="M12 4 L29 8 37 27 50 49 76 96 81 127 75 161 53 197 32 215 11 213 5 199 5 33Z" fill="url(#shell)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M11 12 Q6 68 10 122 L10 193 Q10 208 20 211" fill="none" stroke="#929ea6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="front-button-edge">
+    <path d="M17 7 Q26 3 32 19 L48 50 44 55 Q30 30 17 23Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M30 12 Q36 9 39 20 L40 27 35 25Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="rear-facets">
+    <path d="M16 150 L67 132 68 155 46 192 25 204Z" fill="url(#grip)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M22 158 L53 147 35 185" fill="none" stroke="#657582" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="grip-ribs">
+    <path d="M18 150 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 155 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 160 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 165 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 170 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 175 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 180 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M18 185 q5 -3 10 -3" fill="none" stroke="#61707b" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="dpi-shift">
+    <path d="M17 50 L30 46 36 58 32 77 18 79 13 70Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M20 63 h9 m-4 -5 v10" fill="none" stroke="#a2bdc9" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="thumb-pair">
+    <path d="M40 64 L51 69 58 89 51 99 42 92Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M49 105 L60 96 67 112 63 132 53 135Z" fill="url(#key)" stroke="#202933" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+</svg>

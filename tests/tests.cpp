@@ -1,5 +1,6 @@
 #include "lgh/core.hpp"
 #include "lgh/editor.hpp"
+#include "openmouse_captures.hpp"
 #include <algorithm>
 #include <deque>
 #include <fstream>
@@ -17,20 +18,20 @@ template<class F> void rejects(F&& f, Errc expected = Errc::invalid) {
     throw std::runtime_error("Expected rejection");
 }
 // 人工构造的脱敏样本：采用实机描述符和字段布局，不包含设备 ID、配置名称或原始用户数据。
-Snapshot sample(unsigned length = 255) {
+Snapshot sample(unsigned length = 255, std::uint8_t profiles = 5) {
     Snapshot s;
     s.identity = {"G502 X LIGHTSPEED", {1,2,3,4}, {0x40,0x9f,0xc0,0x98,0,0}, Bytes(16, 0x12)};
-    s.caps.descriptor = {1,3,1,5,2,11,16,static_cast<std::uint8_t>(length >> 8),static_cast<std::uint8_t>(length),10,4,0,0,0,0,0};
+    s.caps.descriptor = {1,3,1,profiles,std::min<std::uint8_t>(2, profiles),11,16,static_cast<std::uint8_t>(length >> 8),static_cast<std::uint8_t>(length),10,4,0,0,0,0,0};
     s.caps.dpi_values = {100,25600}; s.caps.dpi_step = 50; s.caps.rate_mask = 0x8b;
     s.mode = 1; s.active_sector = 1; s.dpi_index = 0; s.rate_ms = 1; s.current_dpi = 800;
     s.protocol_version = {4,2}; s.feature_indices = {{0x2201,7},{0x8100,9}};
     Bytes directory(length, 0xff);
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < profiles; ++i) {
         directory[4*i] = 0; directory[4*i+1] = static_cast<std::uint8_t>(i+1);
         directory[4*i+2] = static_cast<std::uint8_t>(i < 2); directory[4*i+3] = 0;
     }
-    directory[22] = 0; directory[23] = 0; seal(directory); s.sectors[0] = directory;
-    for (unsigned sector = 1; sector <= 5; ++sector) {
+    directory[4 * profiles + 2] = 0; directory[4 * profiles + 3] = 0; seal(directory); s.sectors[0] = directory;
+    for (unsigned sector = 1; sector <= profiles; ++sector) {
         Bytes bytes(length);
         for (unsigned i = 0; i < length; ++i) bytes[i] = static_cast<std::uint8_t>((i * 37 + sector) & 255);
         bytes[0] = 1; bytes[1] = 0; bytes[2] = 1;
@@ -41,6 +42,48 @@ Snapshot sample(unsigned length = 255) {
         const Bytes opaque{0,7,0,0x91}; std::copy(opaque.begin(), opaque.end(), bytes.begin()+52);
         seal(bytes); s.sectors[static_cast<std::uint16_t>(sector)] = bytes;
     }
+    return s;
+}
+
+/** 在合成快照中复现公开扇区的字段。只保留格式、PID 和测试涉及的字节，来源见 THIRD_PARTY_NOTICES.md。 */
+Snapshot model_sample(std::uint16_t pid, std::uint8_t format, std::uint8_t buttons,
+                      unsigned length = 255, std::uint8_t profiles = 5) {
+    auto s = sample(length, profiles);
+    s.identity.model_id = {static_cast<std::uint8_t>(pid >> 8), static_cast<std::uint8_t>(pid), 0, 0, 0, 0};
+    s.connection = mouse_model(pid) ? Connection::wired : Connection::wireless;
+    const auto* model = mouse_model(s.identity);
+    check(model != nullptr, "Fixture PID missing from the model table");
+    s.identity.name = model->name;
+    s.caps.descriptor[1] = format;
+    s.caps.descriptor[5] = buttons;
+    return s;
+}
+
+void check_rate_only_patch(const Snapshot& s, std::uint16_t sector = 1) {
+    auto expected = s.sectors.at(sector);
+    check(expected[0] == 1, "Fixture should start at 1000 Hz");
+    expected[0] = 2;
+    seal(expected);
+    Patch patch;
+    patch.sector = sector;
+    patch.rate_hz = 500;
+    check(apply_patch(s, patch) == expected, "Rate edit changed bytes outside the interval and CRC");
+}
+
+/** 将公开的接收器配置页接入完整快照。目录前缀之后用 FF 补齐并计算测试 CRC，
+ * 停用的 2–5 页沿用合成数据。实机配置页的 CRC 直接取自捕获。 */
+Snapshot superlight_capture() {
+    auto s = sample();
+    s.identity.name = "PRO X Wireless";
+    s.identity.model_id = {0x40, 0x93, 0xc0, 0x94, 0, 0};
+    s.connection = Connection::wireless;
+    s.caps.descriptor = openmouse::superlight_descriptor;
+    auto& directory = s.sectors.at(0);
+    directory.assign(255, 0xff);
+    std::copy(openmouse::superlight_directory_prefix.begin(), openmouse::superlight_directory_prefix.end(),
+              directory.begin());
+    seal(directory);
+    s.sectors.at(1) = openmouse::superlight_profile;
     return s;
 }
 struct FakeTransport : Transport {
@@ -305,19 +348,215 @@ int main() {
             auto a=sample(), b=sample(256); validate_snapshot(a); validate_snapshot(b);
             check(enabled_profiles(a) == std::vector<std::uint16_t>({1,2}), "Directory enabled profiles");
         }},
-        {"G502 models match HID++ identity and accept their onboard formats", [] {
+        {"SUPERLIGHT receiver capture reproduces the owner's DPI write and original sector", [] {
+            auto s = superlight_capture();
+            const auto geometry = layout(s);
+            check(geometry.sector_size == 255 && geometry.profiles == 5 && geometry.buttons == 5 &&
+                  enabled_profiles(s) == std::vector<std::uint16_t>{1}, "Unexpected SUPERLIGHT layout");
+            const auto settings = profile_settings(s, 1);
+            check(settings.dpi == DpiPatch{{800, 0, 0, 0, 0}, 0, 0} && settings.rate_hz == 1000,
+                  "SUPERLIGHT captured DPI or rate differs");
+            Patch patch;
+            patch.sector = 1;
+            patch.dpi = settings.dpi;
+            patch.dpi->values[0] = 2550;
+            auto expected = openmouse::superlight_profile;
+            // 机主对比所有扇区后报告的四个变化字节，包括独立的实机 CRC。
+            expected[3] = 0xf6; expected[4] = 0x09;
+            expected[253] = 0xbb; expected[254] = 0x5f;
+            s.sectors.at(1) = apply_patch(s, patch);
+            check(s.sectors.at(1) == expected, "SUPERLIGHT 2550 DPI edit differs from hardware");
+            patch.dpi = settings.dpi;
+            s.sectors.at(1) = apply_patch(s, patch);
+            check(s.sectors.at(1) == openmouse::superlight_profile, "SUPERLIGHT 800 DPI restore differs");
+            patch.dpi->values[0] = 1600;
+            s.sectors.at(1) = apply_patch(s, patch);
+            check(profile_settings(s, 1).dpi == *patch.dpi, "SUPERLIGHT 1600 DPI edit did not round-trip");
+        }},
+        {"SUPERLIGHT PID cannot override an unsupported live descriptor", [] {
+            const auto base = superlight_capture();
+            FakeDevice device;
+            device.state = base;
+            device.state.caps.descriptor[1] = 7;
+            rejects([&] { profile_settings(device.state, 1); }, Errc::unsupported);
+            rejects([&] { apply_patch(device.state, rate_patch()); }, Errc::unsupported);
+            // 草稿保留格式 4，但保存前重读同一 PID 得到格式 7，写入事务必须停在备份之前。
+            FakeBackup backups;
+            ConfigService service(device, backups);
+            rejects([&] { service.save(base, rate_patch(), evidence(base)); }, Errc::conflict);
+            check(backups.calls == 0 && device.writes == 0 && device.activations == 0,
+                  "SUPERLIGHT descriptor mismatch reached device mutation");
+        }},
+        {"G102 LIGHTSYNC capture preserves all other bytes across DPI and rate edits", [] {
+            auto s = sample(255, 1);
+            s.identity.name = "G102 LIGHTSYNC";
+            s.identity.model_id = {0xc0, 0x92, 0, 0, 0, 0};
+            s.connection = Connection::wired;
+            s.mode = 2;
+            s.active_sector = 0;
+            s.caps.descriptor = openmouse::g102_descriptor;
+            s.caps.dpi_values = {50, 8000};
+            s.sectors = {{0, openmouse::g102_directory}, {1, openmouse::g102_profile}};
+            const auto geometry = layout(s);
+            check(geometry.sector_size == 255 && geometry.profiles == 1 && geometry.buttons == 6 &&
+                  enabled_profiles(s) == std::vector<std::uint16_t>{1}, "Unexpected G102 layout");
+            const auto settings = profile_settings(s, 1);
+            check(settings.dpi == DpiPatch{{50, 2000, 1600, 0, 0}, 1, 1} && settings.rate_hz == 1000,
+                  "G102 captured DPI or rate differs");
+            check(settings.buttons.size() == 6 && !settings.buttons[5], "G102 parameterized DPI binding lost");
+            for (std::uint16_t i = 0; i < 5; ++i)
+                check(settings.buttons[i] == Action{ActionKind::mouse, static_cast<std::uint16_t>(i + 1)},
+                      "G102 captured mouse binding differs");
+
+            Patch dpi;
+            dpi.sector = 1;
+            dpi.dpi = settings.dpi;
+            dpi.dpi->values[1] = 1000;
+            auto expected = openmouse::g102_profile;
+            // 两个编辑页的 CRC 独立从原始配置页计算；整页对比同时覆盖配置名和带参数的第六键。
+            expected[5] = 0xe8; expected[6] = 0x03;
+            expected[253] = 0x93; expected[254] = 0xd6;
+            s.sectors.at(1) = apply_patch(s, dpi);
+            check(s.sectors.at(1) == expected && profile_settings(s, 1).dpi == *dpi.dpi, "G102 DPI edit differs");
+            dpi.dpi = settings.dpi;
+            s.sectors.at(1) = apply_patch(s, dpi);
+            check(s.sectors.at(1) == openmouse::g102_profile, "G102 DPI restore differs");
+
+            auto rate = rate_patch();
+            expected = openmouse::g102_profile;
+            expected[0] = 2; expected[253] = 0x52; expected[254] = 0x4e;
+            s.sectors.at(1) = apply_patch(s, rate);
+            check(s.sectors.at(1) == expected && profile_settings(s, 1).rate_hz == 500, "G102 rate edit differs");
+            rate.rate_hz = settings.rate_hz;
+            check(apply_patch(s, rate) == openmouse::g102_profile, "G102 rate restore differs");
+        }},
+        {"G502 HERO preserves parameterized actions at both sector lengths", [] {
+            for (auto length : {255u, 256u}) {
+                auto s = model_sample(0xc08b, 2, 11, length);
+                auto& page = s.sectors.at(1);
+                const Bytes shift{0x90, 0x07, 0xff, 0xff}; // 配置 1 的普通层槽位 5。
+                std::copy(shift.begin(), shift.end(), page.begin() + 52);
+                seal(page);
+                check(!profile_settings(s, 1).buttons.at(5), "Unknown HERO action parameters became editable");
+                check_rate_only_patch(s);
+            }
+        }},
+        {"Proteus Core preserves bytes 209 through 229 on both sides of a binding edit", [] {
+            for (bool after : {false, true}) {
+                auto s = model_sample(0xc07d, 1, 11, 256, 3);
+                auto& page = s.sectors.at(1);
+                std::fill(page.begin() + 209, page.begin() + 230, after ? 0 : 0xff);
+                page[219] = 0xff; // 写后两段变为 00，中间的字节仍为 FF。
+                const Bytes before_binding{0x80, 2, 0, 0x0c}, after_binding{0x80, 1, 0, 0x20};
+                const auto& original = after ? after_binding : before_binding;
+                std::copy(original.begin(), original.end(), page.begin() + 52);
+                seal(page);
+                Patch patch;
+                patch.sector = 1;
+                patch.buttons[5] = after ? Action{ActionKind::key, 0x0c} : Action{ActionKind::mouse, 6};
+                auto expected = page;
+                const auto& replacement = after ? before_binding : after_binding;
+                std::copy(replacement.begin(), replacement.end(), expected.begin() + 52);
+                seal(expected);
+                check(apply_patch(s, patch) == expected, "Core binding edit changed an unrelated byte");
+            }
+        }},
+        {"G PRO Wireless accepts erased disabled slots and protects the left click in slot one", [] {
+            auto s = model_sample(0x4079, 3, 8);
+            for (std::uint16_t slot = 3; slot <= 5; ++slot) s.sectors.at(slot).assign(255, 0xff);
+            auto& page = s.sectors.at(1);
+            const Bytes swapped{0x80, 1, 0, 2, 0x80, 1, 0, 1};
+            std::copy(swapped.begin(), swapped.end(), page.begin() + 32);
+            seal(page);
+            validate_snapshot(s);
+            check(enabled_profiles(s) == std::vector<std::uint16_t>{1, 2}, "Erased slots became enabled");
+            const auto buttons = profile_settings(s, 1).buttons;
+            check(buttons.at(0) == Action{ActionKind::mouse, 2} && buttons.at(1) == Action{ActionKind::mouse, 1},
+                  "Swapped mouse buttons decoded incorrectly");
+            check_rate_only_patch(s);
+            Patch patch;
+            patch.sector = 1;
+            patch.buttons[1] = {ActionKind::disabled};
+            rejects([&] { apply_patch(s, patch); });
+            set_profile_enabled(s, 3, true);
+            rejects([&] { validate_snapshot(s); }, Errc::unsupported);
+        }},
+        {"G604 preserves macro references and parameterized actions across 16 slots", [] {
+            auto s = model_sample(0x4085, 3, 16);
+            auto& page = s.sectors.at(1);
+            // 配置 1 的槽位 6–12 指向宏扇区 6；最后三个槽位包含设备私有参数。
+            const Bytes tail{0,6,0,0, 0,6,0,0x22, 0,6,0,0x38, 0,6,0,0x4e, 0,6,0,0x70,
+                             0,6,0,0x86, 0,6,0,0x9c, 0x90,0x10,0xff,0, 0x90,0x11,0xff,0, 0x90,0,0xff,0};
+            std::copy(tail.begin(), tail.end(), page.begin() + 56);
+            seal(page);
+            const auto buttons = profile_settings(s, 1).buttons;
+            check(buttons.size() == 16 && std::none_of(buttons.begin() + 6, buttons.end(),
+                  [](const auto& binding) { return binding.has_value(); }), "G604 opaque slots became editable");
+            check_rate_only_patch(s);
+
+            // 配置 5 槽位 3 使用已知动作编号 7，但 FF 00 参数无法按原样编码。
+            auto& fifth = s.sectors.at(5);
+            const Bytes shift{0x90, 7, 0xff, 0};
+            std::copy(shift.begin(), shift.end(), fifth.begin() + 44);
+            seal(fifth);
+            set_profile_enabled(s, 5, true);
+            check(!profile_settings(s, 5).buttons.at(3), "G604 noncanonical DPI Shift became editable");
+            check_rate_only_patch(s, 5);
+        }},
+        {"G502 X and G903 HERO preserve the fourth directory byte on a profile toggle", [] {
+            for (auto pid : std::array<std::uint16_t, 2>{0xc099, 0x4087}) {
+                auto s = model_sample(pid, 4, pid == 0xc099 ? 11 : 12);
+                auto& dir = s.sectors.at(0);
+                for (unsigned offset = 3; offset < 20; offset += 4) dir[offset] = 0xff;
+                dir[6] = pid == 0xc099 ? 1 : 0;
+                seal(dir);
+                const auto original = s.sectors;
+                const bool enable = !dir[6];
+                auto expected = original;
+                expected.at(0)[6] = enable ? 1 : 0;
+                seal(expected.at(0));
+                set_profile_enabled(s, 2, enable);
+                validate_snapshot(s);
+                const auto profiles = enabled_profiles(s);
+                check((std::find(profiles.begin(), profiles.end(), 2) != profiles.end()) == enable &&
+                      s.sectors == expected, "Toggle changed bytes outside the flag and CRC");
+                set_profile_enabled(s, 2, !enable);
+                check(s.sectors == original, "Toggling back did not restore every directory byte");
+            }
+        }},
+        {"a single-slot receiver mouse edits profile one and rejects deletion or a second slot", [] {
+            auto s = model_sample(0x4074, 3, 6, 255, 1);
+            check(enabled_profiles(s) == std::vector<std::uint16_t>{1} && profile_settings(s, 1).buttons.size() == 6,
+                  "Single-profile layout did not decode");
+            check_rate_only_patch(s);
+            rejects([&] { set_profile_enabled(s, 2, true); });
+            FakeDevice device;
+            device.state = s;
+            FakeBackup backups;
+            ConfigService service(device, backups);
+            Evidence proof{s, s, {}, {}, true};
+            rejects([&] { service.change_profile(s, proof, 1, {}); });
+            rejects([&] { service.change_profile(s, proof, 2, 1); });
+            check(!device.writes && !backups.calls && device.state == s, "Out-of-range profile change reached storage");
+        }},
+        {"Mouse models match HID++ identity and accept their onboard formats", [] {
             struct ModelCase { std::uint16_t usb, wireless; std::uint8_t format; };
-            const ModelCase models[]{{0xc07d,0,1}, {0xc332,0,2}, {0xc08b,0,2}, {0xc08d,0x407f,2},
-                {0xc099,0,4}, {0xc098,0x409f,3}, {0xc095,0x4099,5}, {0xc09e,0x40b2,5}};
+            const ModelCase models[]{{0xc07d,0,1}, {0xc332,0,2}, {0xc08b,0,2}, {0xc08d,0x407f,3},
+                {0xc099,0,4}, {0xc098,0x409f,3}, {0xc095,0x4099,5}, {0xc09e,0x40b2,5},
+                {0xc094,0x4093,4}, {0xc088,0x4079,3}, {0xc087,0x4070,3}, {0xc091,0x4087,4}, {0xc092,0,4},
+                {0,0x4074,3}, {0,0x4085,3}};
             for (const auto [usb, wireless, format] : models) {
                 auto s = sample();
                 s.identity.name = "Firmware device name";
                 s.identity.model_id = {static_cast<std::uint8_t>(wireless >> 8), static_cast<std::uint8_t>(wireless),
                     static_cast<std::uint8_t>(usb >> 8), static_cast<std::uint8_t>(usb), 0, 0};
-                s.connection = Connection::wired;
+                s.connection = usb ? Connection::wired : Connection::wireless;
                 s.caps.descriptor[1] = format;
-                check(g502_model(s.identity) == g502_model(usb) && g502_model(usb), "G502 identity did not match USB PID");
+                const auto model = mouse_model(s.identity);
+                check(model && model->usb_pid == usb && model->wireless_pid == wireless, "Model ID mismatch");
+                check(usb ? mouse_model(usb) == model : !mouse_model(0), "Invalid direct USB lookup");
                 auto proof = evidence(s);
+                proof.wired.connection = s.connection;
                 proof.second.connection = wireless ? Connection::wireless : Connection::wired;
                 if (wireless) proof.second.identity.name = "Receiver-side name";
                 proof.validate_for(s);
@@ -326,10 +565,61 @@ int main() {
                 rejects([&] { proof.validate_for(s); }, Errc::unsupported);
             }
             auto unrelated = sample();
-            unrelated.identity.model_id = {0x40, 0x93, 0xc0, 0x94, 0, 0};
+            unrelated.identity.model_id = {0x12, 0x34, 0xab, 0xcd, 0, 0};
+            check(!link_support(unrelated.identity), "Non-Logitech PIDs should not unlock");
+            rejects([&] { validate_snapshot(unrelated); }, Errc::unsupported);
+            unrelated.identity.model_id = {0xc5, 0x39, 0, 0, 0, 0};
+            check(!link_support(unrelated.identity), "Receiver-only dongle PID without 0x40xx should not unlock");
             rejects([&] { validate_snapshot(unrelated); }, Errc::unsupported);
             unrelated.identity.model_id = {0x40, 0x9f, 0xc0, 0x95, 0, 0};
+            check(!link_support(unrelated.identity), "Conflicting known PIDs must stay rejected");
             rejects([&] { validate_snapshot(unrelated); }, Errc::unsupported);
+
+            for (auto ids : {Bytes{0x41,0x02,0,0,0,0}, Bytes{0xc0,0x90,0x12,0x34,0,0},
+                             Bytes{0xc0,0x90,0xc0,0x93,0,0}, Bytes{0x40,0x86,0xc0,0x8b,0,0}}) {
+                unrelated.identity.model_id = ids;
+                check(!mouse_model(unrelated.identity) && !link_support(unrelated.identity),
+                      "Mixed or conflicting PID sets must not inherit write access");
+            }
+
+            // 未收录但符合罗技 PID 与 0x8100 格式 1-5 约束的新鼠标，按链路能力开放兼容并区分单/双模要求。
+            auto unlisted_wired = sample();
+            unlisted_wired.identity.name = "USB Gaming Mouse";
+            unlisted_wired.identity.model_id = {0xc0, 0x7e, 0, 0, 0, 0};
+            unlisted_wired.connection = Connection::wired;
+            check(!mouse_model(unlisted_wired.identity) &&
+                  link_support(unlisted_wired.identity) == LinkSupport::wired_only,
+                  "Unlisted 0xc0xx PID should resolve as wired-only");
+            validate_snapshot(unlisted_wired);
+            unlisted_wired.connection = Connection::wireless;
+            rejects([&] { validate_snapshot(unlisted_wired); }, Errc::unsupported);
+
+            auto unlisted_receiver = sample();
+            unlisted_receiver.identity.name = "Wireless Receiver Mouse";
+            unlisted_receiver.identity.model_id = {0x40, 0x6c, 0, 0, 0, 0};
+            unlisted_receiver.connection = Connection::wireless;
+            check(!mouse_model(unlisted_receiver.identity) &&
+                  link_support(unlisted_receiver.identity) == LinkSupport::receiver_only,
+                  "Unlisted 0x40xx PID should resolve as receiver-only");
+            validate_snapshot(unlisted_receiver);
+            unlisted_receiver.connection = Connection::wired;
+            rejects([&] { validate_snapshot(unlisted_receiver); }, Errc::unsupported);
+
+            auto unlisted_dual = sample();
+            unlisted_dual.identity.model_id = {0x40, 0x86, 0xc0, 0x90, 0, 0};
+            check(link_support(unlisted_dual.identity) == LinkSupport::wired_and_receiver,
+                  "Unlisted dual-PID mouse should require both wired and wireless links");
+            validate_snapshot(unlisted_dual);
+            unlisted_dual.connection = Connection::wired;
+            validate_snapshot(unlisted_dual);
+
+            auto dual_proof = evidence(unlisted_dual);
+            dual_proof.second.connection = Connection::wired;
+            rejects([&] { dual_proof.validate_for(unlisted_dual); }, Errc::unsupported);
+            unlisted_dual.caps.descriptor[1] = 7;
+            rejects([&] { validate_snapshot(unlisted_dual); }, Errc::unsupported);
+            unlisted_dual.caps.descriptor[1] = 6;
+            rejects([&] { validate_snapshot(unlisted_dual); }, Errc::unsupported);
         }},
         {"unknown format bad CRC bad directory missing sector", [] {
             auto s=sample(); s.caps.descriptor[1]=9; rejects([&] { validate_snapshot(s); },Errc::unsupported);
@@ -491,8 +781,36 @@ int main() {
         write_snapshot(root/"hero",hero,false);
         write_snapshot(root/"wired-repeat.lghsnap",hero,false);
         write("layout-confirmed\n");
+        rejects([&] { read_evidence(root/"hero",root/"hero",root/"acceptance"); }, Errc::unsupported);
         e = read_evidence(root/"hero",{},root/"acceptance");
         check(e.second == hero, "Wired-only capture did not use the second USB snapshot");
+
+        // 未收录双模鼠须遵循有线 + 无线双链路强校验，并允许不同链路下上报不同的传输名。
+        const auto unlisted_dir = root / "unlisted";
+        std::filesystem::create_directories(unlisted_dir);
+        auto u_wired = wired;
+        u_wired.identity.name = "USB Gaming Mouse";
+        u_wired.identity.model_id = {0x40, 0x86, 0xc0, 0x90, 0, 0};
+        u_wired.caps.descriptor[1] = 2;
+        auto u_wireless = s;
+        u_wireless.identity.name = "LIGHTSPEED Gaming Mouse";
+        u_wireless.identity.model_id = u_wired.identity.model_id;
+        u_wireless.caps.descriptor[1] = 2;
+        rejects([&] { validate_captures(u_wired, u_wired); }, Errc::unsupported);
+        validate_captures(u_wired, u_wireless);
+        write_snapshot(unlisted_dir / "wired.lghsnap", u_wired, false);
+        write_snapshot(unlisted_dir / "wireless.lghsnap", u_wireless, false);
+        auto unlisted_evidence = read_evidence(unlisted_dir / "wired.lghsnap", {}, root / "acceptance");
+        check(unlisted_evidence.second == u_wireless, "Unlisted dual-mode evidence did not accept wireless second capture");
+
+        auto u_usb_only = u_wired;
+        u_usb_only.identity.model_id = {0xc0, 0x7e, 0, 0, 0, 0};
+        write_snapshot(unlisted_dir / "usb.lghsnap", u_usb_only, false);
+        write_snapshot(unlisted_dir / "wired-repeat.lghsnap", u_usb_only, false);
+        unlisted_evidence = read_evidence(unlisted_dir / "usb.lghsnap", {}, root / "acceptance");
+        check(unlisted_evidence.second == u_usb_only, "Unlisted wired-only evidence did not accept repeated USB snapshot");
+
+        std::filesystem::remove_all(unlisted_dir);
         for(const auto* name:{"wired","wireless.lghsnap","hero","wired-repeat.lghsnap","acceptance"}) std::filesystem::remove(root/name);
         std::filesystem::remove(root);
     }});
@@ -552,6 +870,66 @@ int main() {
         r[4]=8; rejects([&] { decode_button_event(r,255,12,11); },Errc::unsupported);
         r[4]=0; r.resize(6); rejects([&] { decode_button_event(r,255,12,11); },Errc::protocol);
     }});
+    tests.push_back({"guided right click arms reports before prompting and stops after every attempt", [] {
+        enum class Input { click, silent, chord, cancelled, passive };
+        for (auto count : {6, 11}) for (auto input : {Input::click, Input::silent, Input::chord, Input::cancelled, Input::passive}) {
+            FakeTransport t;
+            Protocol p(t, 1);
+            const ButtonInfo info{10, static_cast<std::uint8_t>(count), {}};
+            const bool active = input != Input::passive;
+            bool reporting = !active; // 只读情形模拟设备已在发送通知。
+            std::atomic_bool cancel{false};
+            std::vector<unsigned> commands;
+            t.on_send = [&](const Bytes& request) {
+                check(request[1] == 1 && request[2] == info.feature, "Unexpected diagnostic request");
+                auto fn = static_cast<unsigned>(request[3] >> 4);
+                check(fn == 1 || fn == 2, "Unexpected button-report command");
+                commands.push_back(fn);
+                reporting = fn == 1;
+                t.responses.push_back(t.response());
+            };
+            auto ready = [&] {
+                if (input == Input::cancelled) cancel = true;
+                if (!reporting || input == Input::silent) return;
+                Bytes event(20);
+                event[0] = 0x11; event[1] = 1; event[2] = info.feature;
+                event[5] = input == Input::chord ? 3 : 2;
+                t.responses.push_back(event);
+                event[5] = 0;
+                t.responses.push_back(event);
+            };
+            auto attempt = [&] { return p.observe_button(info, 1, active, ready, cancel); };
+            if (input == Input::chord) rejects(attempt, Errc::conflict);
+            else if (input == Input::cancelled) rejects(attempt, Errc::cancelled);
+            else if (input == Input::silent) check(!attempt(), "Timeout produced an observation");
+            else check(attempt() == 1, "No complete right button press/release after the prompt");
+            check(commands == (active ? std::vector<unsigned>{1, 2} : std::vector<unsigned>{}),
+                  "Wrong start/stop sequence");
+        }
+    }});
+    tests.push_back({"consecutive observe_button calls reuse protocol across multiple steps", [] {
+        FakeTransport t;
+        Protocol p(t, 1);
+        const ButtonInfo info{8, 6, {}};
+        std::atomic_bool cancel{false};
+        std::vector<unsigned> commands;
+        t.on_send = [&](const Bytes& request) {
+            commands.push_back(static_cast<unsigned>(request[3] >> 4));
+            t.responses.push_back(t.response());
+        };
+        for (unsigned bit : {0u, 1u, 3u}) {
+            auto ready = [&] {
+                Bytes event(20);
+                event[0] = 0x11; event[1] = 1; event[2] = info.feature;
+                event[5] = static_cast<std::uint8_t>(1u << bit);
+                t.responses.push_back(event);
+                event[5] = 0;
+                t.responses.push_back(event);
+            };
+            check(p.observe_button(info, 1, true, ready, cancel) == bit, "Unexpected bit on consecutive observation");
+        }
+        check(commands == std::vector<unsigned>{1, 2, 1, 2, 1, 2}, "Wrong start/stop sequence across steps");
+    }});
     tests.push_back({"missing physical button feature remains unsupported", [] {
         FakeTransport t; Protocol p(t,255);
         t.on_send=[&](const Bytes&) { auto r=t.response(); r[4]=0; t.responses.push_back(r); };
@@ -568,13 +946,14 @@ int main() {
         rejects([&] { t.observe(2); },Errc::conflict);
     }});
 #ifdef _WIN32
-    tests.push_back({"G502 USB endpoints are distinguished from shared receivers", [] {
-        check(g502_usb_connection(0x046d, 0xc07d) == Connection::wired &&
-              g502_usb_connection(0x046d, 0xc099) == Connection::wired &&
-              g502_usb_connection(0x046d, 0xc09e) == Connection::wired, "Wired G502 endpoints were missed");
-        check(g502_usb_connection(0x046d, 0xc539) == Connection::wireless &&
-              g502_usb_connection(0x046d, 0xc547) == Connection::wireless, "LIGHTSPEED receivers were missed");
-        check(!g502_usb_connection(0x046d, 0x409f) && !g502_usb_connection(0x1234, 0xc098),
+    tests.push_back({"Logitech wired mouse endpoints are distinguished from shared receivers", [] {
+        check(mouse_usb_connection(0x046d, 0xc07d) == Connection::wired &&
+              mouse_usb_connection(0x046d, 0xc099) == Connection::wired &&
+              mouse_usb_connection(0x046d, 0xc09e) == Connection::wired &&
+              mouse_usb_connection(0x046d, 0xc092) == Connection::wired, "Wired mouse endpoints were missed");
+        check(mouse_usb_connection(0x046d, 0xc539) == Connection::wireless &&
+              mouse_usb_connection(0x046d, 0xc547) == Connection::wireless, "LIGHTSPEED receivers were missed");
+        check(!mouse_usb_connection(0x046d, 0x409f) && !mouse_usb_connection(0x1234, 0xc098),
               "An unrelated USB endpoint was recognized");
     }});
     tests.push_back({"HID short channel must belong to the same physical interface", [] {

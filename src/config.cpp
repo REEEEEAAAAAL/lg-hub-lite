@@ -6,7 +6,7 @@
 namespace lgh {
 namespace {
 // USB / LIGHTSPEED 标识来自 libratbag 的设备表和 OpenLogi 的型号清单。
-constexpr G502Model models[]{
+constexpr MouseModel models[]{
     {0xc07d, 0, "G502 Proteus Core"},
     {0xc332, 0, "G502 Proteus Spectrum"},
     {0xc08b, 0, "G502 HERO"},
@@ -15,27 +15,81 @@ constexpr G502Model models[]{
     {0xc098, 0x409f, "G502 X LIGHTSPEED"},
     {0xc095, 0x4099, "G502 X PLUS"},
     {0xc09e, 0x40b2, "G502 X PLUS Millennium Falcon"},
+    {0xc094, 0x4093, "PRO X SUPERLIGHT"},
+    {0xc088, 0x4079, "G PRO Wireless"},
+    {0xc087, 0x4070, "G703"},
+    {0xc091, 0x4087, "G903 HERO"},
+    {0xc092, 0, "G102/G203 LIGHTSYNC"},
+    {0, 0x4074, "G304/G305 LIGHTSPEED"},
+    {0, 0x4085, "G604 LIGHTSPEED"},
 };
 }
 
-const G502Model* g502_model(std::uint16_t usb_pid) {
+namespace {
+struct ModelLookup {
+    const MouseModel* model = nullptr;
+    bool conflict = false;
+    std::uint16_t wired_pid = 0, wireless_pid = 0;
+};
+
+/** 扫描 0x0003 的三组 16 位传输 PID，识别已知型号与通用鼠标可用链路，并检出互相矛盾的复合 ID。 */
+ModelLookup resolve_model(const Identity& identity) {
+    ModelLookup result;
+    if (identity.model_id.size() != 6) return result;
+    for (std::size_t i = 0; i < identity.model_id.size(); i += 2) {
+        const auto id = be16(identity.model_id, i);
+        if (!id) continue; // 六字节 model ID 里的空传输槽不能匹配仅接收器型号。
+        for (const auto& model : models) {
+            if (id != model.usb_pid && (!model.wireless_pid || id != model.wireless_pid)) continue;
+            if (result.model && result.model != &model) result.conflict = true;
+            else result.model = &model;
+        }
+        // 未收录型号通过罗技鼠标传输 PID 段区分：0x40xx 为无线，0xc0xx–0xcfxx（排除 0xc5xx 接收器）为有线。
+        std::uint16_t* slot = nullptr;
+        if ((id & 0xff00) == 0x4000) slot = &result.wireless_pid;
+        else if (id >= 0xc000 && id <= 0xcfff && (id & 0xff00) != 0xc500) slot = &result.wired_pid;
+        else if ((id & 0xf000) == 0xb000) continue; // 蓝牙传输 ID 不提供 USB/接收器写入资格。
+        else { result.conflict = true; continue; }
+        if (*slot && *slot != id) result.conflict = true;
+        *slot = id;
+    }
+    // 已知 PID 不能掩盖来自另一型号的有线或无线 PID，否则可能按单链路放行双模鼠标。
+    if (result.model && ((result.wired_pid && result.wired_pid != result.model->usb_pid) ||
+                         (result.wireless_pid && result.wireless_pid != result.model->wireless_pid)))
+        result.conflict = true;
+    if (result.conflict) result.model = nullptr;
+    return result;
+}
+}
+
+const MouseModel* mouse_model(std::uint16_t usb_pid) {
+    if (!usb_pid) return nullptr;
     const auto found = std::find_if(std::begin(models), std::end(models),
         [usb_pid](const auto& model) { return model.usb_pid == usb_pid; });
     return found == std::end(models) ? nullptr : found;
 }
 
-const G502Model* g502_model(const Identity& identity) {
-    if (identity.model_id.size() != 6) return nullptr;
-    const G502Model* found = nullptr;
-    for (std::size_t i = 0; i < identity.model_id.size(); i += 2) {
-        const auto id = be16(identity.model_id, i);
-        for (const auto& model : models) {
-            if (id != model.usb_pid && (!model.wireless_pid || id != model.wireless_pid)) continue;
-            if (found && found != &model) return nullptr;
-            found = &model;
-        }
+const MouseModel* mouse_model(const Identity& identity) {
+    return resolve_model(identity).model;
+}
+bool identity_has_pid(const Identity& identity, std::uint16_t pid) {
+    if (!pid || identity.model_id.size() != 6) return false;
+    for (std::size_t i = 0; i < identity.model_id.size(); i += 2)
+        if (be16(identity.model_id, i) == pid) return true;
+    return false;
+}
+std::optional<LinkSupport> link_support(const Identity& identity) {
+    const auto lookup = resolve_model(identity);
+    if (lookup.conflict) return {};
+    if (lookup.model) {
+        return lookup.model->usb_pid
+            ? (lookup.model->wireless_pid ? LinkSupport::wired_and_receiver : LinkSupport::wired_only)
+            : LinkSupport::receiver_only;
     }
-    return found;
+    if (lookup.wired_pid && lookup.wireless_pid) return LinkSupport::wired_and_receiver;
+    if (lookup.wired_pid) return LinkSupport::wired_only;
+    if (lookup.wireless_pid) return LinkSupport::receiver_only;
+    return {};
 }
 
 std::uint16_t crc16(std::span<const std::uint8_t> data) {
@@ -111,10 +165,12 @@ void validate_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_s
     require(s.identity.unit_id.size() == 4 && std::any_of(s.identity.unit_id.begin(), s.identity.unit_id.end(),
             [](auto b) { return b != 0 && b != 0xff; }), "Missing unique device identity", Errc::unsupported);
     require(s.identity.model_id.size() == 6 && !s.identity.firmware.empty(), "Incomplete device identity", Errc::unsupported);
-    // 不能单凭接收器 PID 认可型号；身份由接收器后的 HID++ 设备读取。
-    const auto* model = g502_model(s.identity);
-    require(model && (s.connection == Connection::wired || model->wireless_pid),
-            "This application only supports Logitech G502 mice", Errc::unsupported);
+    // 不能单凭接收器 PID 认可型号；身份由接收器后的 HID++ 设备读取。已收录和通用格式鼠标均须满足连接形态。
+    const auto links = link_support(s.identity);
+    const bool link_matches = links && (s.connection == Connection::wired
+        ? *links != LinkSupport::receiver_only
+        : *links != LinkSupport::wired_only);
+    require(link_matches, "Unsupported mouse model or connection", Errc::unsupported);
     require(s.sectors.size() == static_cast<std::size_t>(l.profiles) + 1, "Incomplete snapshot");
     const auto enabled = enabled_profiles(s);
     require(!enabled.empty(), "No enabled onboard profiles", Errc::unsupported);
@@ -135,8 +191,8 @@ bool same_storage(const Snapshot& a, const Snapshot& b) {
     return same_device(a.identity, b.identity) && a.caps == b.caps && a.sectors == b.sectors;
 }
 bool same_device(const Identity& a, const Identity& b) {
-    // 不同传输可能上报不同名称。已知 G502 使用原始 model ID 和 unit ID 比对同一只鼠标。
-    if ((a.name != b.name && !g502_model(a)) || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
+    // 不同传输可能上报不同名称。可识别罗技传输 ID 集合的鼠标使用 model ID 与 unit ID 比对同一只鼠标。
+    if ((a.name != b.name && !link_support(a)) || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
         a.firmware.empty() || a.firmware.size()!=b.firmware.size() || a.firmware.size()%16) return false;
     for (std::size_t offset=0;offset<a.firmware.size();offset+=16) {
         const auto& x=a.firmware; const auto& y=b.firmware;
@@ -203,7 +259,7 @@ bool supports_dpi(const Capabilities& c, std::uint16_t value) {
 bool runtime_dpi_matches(const Snapshot& s, std::uint16_t requested, std::uint16_t actual) {
     // G502 X LIGHTSPEED 的能力列表报告 50 DPI 步长。两种连接实测超过 12800 后，
     // 传感器将 50 结尾的请求向上取整到 100；板载扇区仍逐字节保存原请求。
-    const auto* model = g502_model(s.identity);
+    const auto* model = mouse_model(s.identity);
     return requested == actual ||
         (model && model->usb_pid == 0xc098 &&
          s.caps.dpi_step == 50 && requested > 12800 && requested % 100 == 50 && actual == requested + 50 &&
@@ -293,10 +349,14 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
 void validate_captures(const Snapshot& wired, const Snapshot& second) {
     validate_snapshot(wired);
     validate_snapshot(second);
-    const auto* model = g502_model(wired.identity);
-    const auto expected = model->wireless_pid ? Connection::wireless : Connection::wired;
-    require(wired.connection == Connection::wired && second.connection == expected,
-            model->wireless_pid ? "Both wired and wireless captures are required" : "Two independent wired captures are required",
+    const auto links = link_support(wired.identity);
+    require(links.has_value(), "Unsupported mouse model or connection", Errc::unsupported);
+    const auto first = *links == LinkSupport::receiver_only ? Connection::wireless : Connection::wired;
+    const auto expected = *links == LinkSupport::wired_only ? Connection::wired : Connection::wireless;
+    require(wired.connection == first && second.connection == expected,
+            *links == LinkSupport::receiver_only ? "Two independent receiver captures are required" :
+            *links == LinkSupport::wired_and_receiver ? "Both wired and wireless captures are required" :
+            "Two independent wired captures are required",
             Errc::unsupported);
     require(same_storage(wired, second), "Captures differ; repeat stable read-only validation", Errc::unsupported);
 }

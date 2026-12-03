@@ -27,7 +27,7 @@ public:
         bool found_interface = false;
         std::wstring error;
         for (const auto& collection : enumerate_hid()) {
-            const auto connection = g502_usb_connection(collection.vid, collection.pid);
+            const auto connection = mouse_usb_connection(collection.vid, collection.pid);
             if (!connection || collection.input_size < 20 || collection.output_size < 20) continue;
             found_interface = true;
             const bool wired = *connection == Connection::wired;
@@ -35,7 +35,7 @@ public:
                 auto index = static_cast<std::uint8_t>(i);
                 try {
                     HidDevice device(collection, index);
-                    auto snapshot = device.read_supported();
+                    auto snapshot = device.read();
                     const auto duplicate = std::any_of(result.devices.begin(), result.devices.end(), [&](const auto& other) {
                         return other.snapshot.connection == snapshot.connection &&
                                same_device(other.snapshot.identity, snapshot.identity);
@@ -51,7 +51,7 @@ public:
         }
         if (result.devices.empty()) {
             result.note = found_interface ? L"鼠标暂不可用。移动鼠标唤醒，或接好 USB 数据线，再重新读取。"
-                                          : L"未找到 G502 系列鼠标。插入接收器或连接 USB 数据线后重新读取。";
+                                          : L"未找到支持的罗技鼠标。插入接收器或连接 USB 数据线后重新读取。";
             if (!error.empty()) result.note += L" " + error;
         }
         result.conflicting_tools = conflicting_tools_running();
@@ -128,7 +128,9 @@ public:
         const auto legacy = path / L"acceptance.txt";
         const bool has_validation = std::filesystem::exists(validation, ec);
         const bool has_legacy = !has_validation && std::filesystem::exists(legacy, ec);
-        return read_evidence(path / L"wired.lghsnap", {}, has_legacy ? legacy : validation);
+        const auto wired = path / L"wired.lghsnap";
+        const auto first = std::filesystem::exists(wired, ec) ? wired : path / L"wireless.lghsnap";
+        return read_evidence(first, {}, has_legacy ? legacy : validation);
     }
     /** 读取上次选择的本机目录。路径不可用时界面仍能打开并重新选取证据。 */
     std::filesystem::path evidence_location() override {

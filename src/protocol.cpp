@@ -91,6 +91,42 @@ void write_memory_sector(Protocol& protocol, std::uint8_t feature, std::uint16_t
     }
     protocol.call(feature, 8);
 }
+std::optional<unsigned> Protocol::observe_button(const ButtonInfo& info, unsigned seconds, bool enable_reports,
+                                                 const std::function<void()>& ready, const std::atomic_bool& cancel) {
+    require(seconds > 0 && seconds <= 60, "Observation duration must be 1..60 seconds");
+    require(info.feature && info.count && info.count <= 16, "Invalid physical button metadata");
+    // 开始命令的回复与按键通知共用输入队列。先完成命令，再清除准备阶段的点击，最后提示用户。
+    if (enable_reports) {
+        try { call(info.feature, 1); }
+        catch (const Error& e) {
+            throw Error(e.code, std::string("未确认按键报告已开启，请重新连接或开关鼠标后再检测。") + e.what());
+        }
+    }
+    std::optional<unsigned> bit;
+    std::exception_ptr failure;
+    try {
+        transport_.discard_input();
+        ready();
+        const auto deadline = Clock::now() + std::chrono::seconds(seconds);
+        ButtonPressTracker tracker;
+        while (!bit && Clock::now() < deadline) {
+            Bytes report;
+            try { report = transport_.receive(deadline, cancel); }
+            catch (const Error& e) { if (e.code == Errc::timeout) break; throw; }
+            if (auto held = decode_button_event(report, device_, info.feature, info.count))
+                bit = tracker.observe(*held);
+        }
+    } catch (...) { failure = std::current_exception(); }
+    // 取消只中断接收；超时、多键、关闭窗口等路径都要等停止报告的应答。
+    if (enable_reports) {
+        try { call(info.feature, 2); }
+        catch (const Error& e) {
+            throw Error(e.code, std::string("未确认按键报告已关闭，请重新连接或开关鼠标后再检测。") + e.what());
+        }
+    }
+    if (failure) std::rethrow_exception(failure);
+    return bit;
+}
 ButtonInfo read_button_info(Protocol& protocol) {
     auto feature=protocol.feature(0x8110);
     require(feature!=0,"Physical button state feature 0x8110 is unavailable",Errc::unsupported);

@@ -69,10 +69,14 @@ Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem
                        const std::filesystem::path& acceptance) {
     Evidence evidence;
     evidence.wired = read_snapshot(wired);
-    const auto* model = g502_model(evidence.wired.identity);
-    require(model != nullptr, "Evidence must belong to a Logitech G502 mouse", Errc::unsupported);
-    const auto default_name = model->wireless_pid ? "wireless.lghsnap" : "wired-repeat.lghsnap";
-    evidence.second = read_snapshot(second.empty() ? wired.parent_path() / default_name : second);
+    const auto links = link_support(evidence.wired.identity);
+    require(links.has_value(), "Unknown mouse model in validation evidence", Errc::unsupported);
+    const auto default_name = *links == LinkSupport::receiver_only ? "wireless-repeat.lghsnap" :
+                              *links == LinkSupport::wired_and_receiver ? "wireless.lghsnap" : "wired-repeat.lghsnap";
+    const auto second_path = second.empty() ? wired.parent_path() / default_name : second;
+    evidence.second = read_snapshot(second_path);
+    // 单链路鼠标两次采集的字节可以完全相同，但两条路径不能指向同一份文件。
+    require(!std::filesystem::equivalent(wired, second_path), "Two independent capture files are required", Errc::unsupported);
     lines(acceptance, [&](const std::string& verb, std::istream& stream) {
         if (verb == "layout-confirmed") {
             require(!evidence.physical_layout_verified, "Duplicate layout confirmation");

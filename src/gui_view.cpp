@@ -2,16 +2,12 @@
 #include <algorithm>
 #include <cmath>
 #include <commctrl.h>
-#include <dwmapi.h>
 #include <shellapi.h>
+#include <sstream>
 #include <windowsx.h>
 
 namespace lgh::gui {
 namespace {
-constexpr auto physical = std::to_array<const wchar_t*>({
-    L"左键", L"右键", L"滚轮按下", L"侧面后退键", L"侧面 DPI Shift 键", L"侧面前进键",
-    L"滚轮左倾", L"滚轮右倾", L"顶部配置键", L"上方音量键", L"下方音量键"
-});
 constexpr auto modifier_names = std::to_array<const wchar_t*>({
     L"左 Ctrl", L"左 Shift", L"左 Alt", L"左 Win", L"右 Ctrl", L"右 Shift", L"右 Alt", L"右 Win"
 });
@@ -31,6 +27,25 @@ constexpr int dpi_card_gap = 12, dpi_card_padding = 6, dpi_label_height = 18, dp
 constexpr int rate_tile_height = 64;
 // 下拉框的顺序独立于注册表中用于兼容旧版本的数值。
 constexpr std::array close_actions{CloseAction::ask, CloseAction::tray, CloseAction::exit, CloseAction::taskbar_and_tray};
+
+/** 共用传输 PID 的地区型号按设备上报的完整型号词显示；缺少型号词时沿用设备表的组合名称。 */
+std::string_view mouse_display_name(const Identity& identity) {
+    const auto* model = mouse_model(identity);
+    if (!model) return identity.name;
+    if (model->wireless_pid == 0x4074 || model->usb_pid == 0xc092) {
+        std::istringstream reported(identity.name);
+        for (std::string word; reported >> word;) {
+            if (model->usb_pid == 0xc092) {
+                if (word == "G102") return "G102 LIGHTSYNC";
+                if (word == "G203") return "G203 LIGHTSYNC";
+            } else {
+                if (word == "G304") return "G304 LIGHTSPEED";
+                if (word == "G305") return "G305 LIGHTSPEED";
+            }
+        }
+    }
+    return model->name;
+}
 
 /** 测量状态文字的实际行高。短消息收起多余空间，错误或限制说明仍可折行。 */
 int measure_status(const Window& app, int width) {
@@ -91,6 +106,8 @@ struct ViewLayout {
                 app.scale(x + w - scroll_x), app.scale(y + h - scroll_y)};
     }
 };
+constexpr unsigned max_callouts = 13;
+
 constexpr auto diagram_labels = std::to_array<const wchar_t*>({
     L"左键", L"右键", L"滚轮按下", L"后退键", L"DPI Shift", L"前进键",
     L"滚轮左倾", L"滚轮右倾", L"顶部配置键", L"上方音量键", L"下方音量键"
@@ -102,7 +119,7 @@ struct Callout {
     POINT point;
 };
 
-// 标签使用 400 × 184 画布坐标，热点使用裁切后实物图中的千分比坐标。
+// 标签使用 400 × 184 画布坐标，热点使用裁切后实物图/示意图中的千分比坐标。
 constexpr std::array<Callout, 8> top_callouts{{
     {0, {3, 5, 111, 31}, {380, 180}}, {9, {3, 46, 111, 72}, {211, 212}},
     {10, {3, 87, 111, 113}, {189, 285}}, {6, {3, 128, 111, 154}, {467, 272}},
@@ -114,27 +131,184 @@ constexpr std::array<Callout, 3> side_callouts{{
     {4, {9, 44, 125, 70}, {279, 370}}, {5, {9, 87, 125, 113}, {533, 467}},
     {3, {9, 130, 125, 156}, {613, 643}}
 }};
+constexpr std::array<Callout, 6> g304_callouts{{
+    {0, {3, 18, 118, 44},   {310, 210}},
+    {4, {3, 79, 118, 105},  {162, 400}},
+    {3, {3, 140, 118, 166}, {156, 545}},
+    {1, {282, 18, 397, 44}, {690, 210}},
+    {2, {282, 79, 397, 105},{500, 215}},
+    {5, {282, 140, 397, 166},{500, 342}}
+}};
 
-std::span<const Callout> callouts(MouseView view) {
-    return view == MouseView::top ? std::span<const Callout>(top_callouts) : std::span<const Callout>(side_callouts);
+constexpr std::array<Callout, 8> legacy_top{{
+    {0, {3, 4, 111, 30}, {336, 95}},
+    {7, {3, 49, 111, 75}, {195, 168}},
+    {6, {3, 94, 111, 120}, {172, 309}},
+    {10, {3, 139, 111, 165}, {484, 245}},
+    {1, {286, 4, 397, 30}, {766, 100}},
+    {2, {286, 49, 397, 75}, {562, 164}},
+    {9, {286, 94, 397, 120}, {641, 245}},
+    {8, {286, 139, 397, 165}, {562, 477}}
+}};
+
+constexpr std::array<Callout, 3> legacy_side{{
+    {5, {3, 42, 111, 68}, {282, 282}},
+    {4, {286, 52, 397, 78}, {576, 373}},
+    {3, {286, 113, 397, 139}, {671, 532}}
+}};
+
+constexpr std::array<Callout, 3> simple_top{{
+    {0, {3, 22, 111, 48}, {273, 141}},
+    {1, {286, 22, 397, 48}, {719, 141}},
+    {2, {3, 95, 111, 121}, {500, 191}}
+}};
+
+constexpr std::array<Callout, 4> dpi_top{{
+    {0, {3, 19, 111, 45}, {273, 141}},
+    {1, {286, 19, 397, 45}, {719, 141}},
+    {2, {3, 95, 111, 121}, {500, 191}},
+    {5, {286, 95, 397, 121}, {500, 377}}
+}};
+
+constexpr std::array<Callout, 2> g102_side{{
+    {4, {3, 51, 111, 77}, {545, 341}},
+    {3, {286, 95, 397, 121}, {610, 495}}
+}};
+
+constexpr std::array<Callout, 2> g703_side{{
+    {4, {3, 51, 111, 77}, {505, 341}},
+    {3, {286, 95, 397, 121}, {560, 495}}
+}};
+
+constexpr std::array<Callout, 2> gpx_side{{
+    {4, {3, 51, 111, 77}, {525, 341}},
+    {3, {286, 95, 397, 121}, {588, 495}}
+}};
+
+constexpr std::array<Callout, 2> gpw_side{{
+    {4, {3, 51, 111, 77}, {429, 341}},
+    {3, {3, 108, 111, 134}, {480, 495}}
+}};
+
+constexpr std::array<Callout, 6> gpw_top{{
+    {0, {3, 9, 111, 35}, {273, 118}},
+    {2, {3, 64, 111, 90}, {500, 191}},
+    {5, {286, 149, 397, 175}, {875, 877}},
+    {1, {286, 9, 397, 35}, {719, 118}},
+    {7, {286, 55, 397, 81}, {914, 382}},
+    {6, {286, 102, 397, 128}, {914, 500}}
+}};
+
+constexpr std::array<Callout, 7> g903_top{{
+    {0, {3, 7, 111, 33}, {266, 114}},
+    {9, {3, 64, 111, 90}, {422, 250}},
+    {7, {3, 122, 111, 148}, {500, 432}},
+    {1, {286, 5, 397, 31}, {742, 114}},
+    {2, {286, 52, 397, 78}, {500, 164}},
+    {10, {286, 99, 397, 125}, {578, 250}},
+    {8, {286, 146, 397, 172}, {500, 500}}
+}};
+
+constexpr std::array<Callout, 4> g903_side{{
+    {4, {3, 49, 111, 75}, {460, 341}},
+    {3, {3, 108, 111, 134}, {510, 495}},
+    {6, {286, 49, 397, 75}, {870, 341}},
+    {5, {286, 108, 397, 134}, {870, 495}}
+}};
+
+constexpr std::array<Callout, 7> g604_top{{
+    {0, {3, 5, 111, 31}, {352, 100}},
+    {10, {3, 51, 111, 77}, {195, 168}},
+    {9, {3, 97, 111, 123}, {172, 309}},
+    {11, {3, 143, 111, 169}, {484, 245}},
+    {1, {286, 9, 397, 35}, {750, 100}},
+    {2, {286, 65, 397, 91}, {562, 164}},
+    {12, {286, 121, 397, 147}, {641, 245}}
+}};
+
+constexpr std::array<Callout, 6> g604_side{{
+    {3, {3, 31, 111, 57}, {322, 295}},
+    {4, {3, 82, 111, 108}, {322, 427}},
+    {5, {3, 133, 111, 159}, {322, 559}},
+    {6, {286, 31, 397, 57}, {567, 295}},
+    {7, {286, 82, 397, 108}, {567, 427}},
+    {8, {286, 133, 397, 159}, {567, 559}}
+}};
+
+
+std::span<const Callout> callouts(DiagramKind kind, MouseView view) {
+    const bool top = view == MouseView::top;
+    switch (kind) {
+    case DiagramKind::g502x: return top ? std::span<const Callout>(top_callouts) : side_callouts;
+    case DiagramKind::legacy: return top ? std::span<const Callout>(legacy_top) : legacy_side;
+    case DiagramKind::g102: return top ? std::span<const Callout>(dpi_top) : g102_side;
+    case DiagramKind::g703: return top ? std::span<const Callout>(dpi_top) : g703_side;
+    case DiagramKind::gpx: return top ? std::span<const Callout>(simple_top) : gpx_side;
+    case DiagramKind::gpw: return top ? std::span<const Callout>(gpw_top) : gpw_side;
+    case DiagramKind::g903: return top ? std::span<const Callout>(g903_top) : g903_side;
+    case DiagramKind::g604: return top ? std::span<const Callout>(g604_top) : g604_side;
+
+    case DiagramKind::g304: return g304_callouts;
+    default: return {};
+    }
 }
 
-MouseView view_for_slot(unsigned slot) {
-    return slot == 3 || slot == 4 || slot == 5 ? MouseView::side : MouseView::top;
+bool callout_visible(DiagramKind kind, MouseView view, unsigned slot) {
+    const auto list = callouts(kind, view);
+    return std::any_of(list.begin(), list.end(), [slot](const Callout& item) { return item.slot == slot; });
+}
+
+MouseView view_for_slot(DiagramKind kind, unsigned slot) {
+    return callout_visible(kind, MouseView::side, slot) ? MouseView::side : MouseView::top;
+}
+
+/** 只在槽位数量与模具一致时展示图和名称，保留非标准固件的通用槽位列表。 */
+const PhysicalLayout* editor_layout(const Window& app) {
+    if (!app.base || !app.draft) return nullptr;
+    const auto& id = app.base->snapshot.identity;
+    const auto* entry = physical_layout(mouse_model(id));
+    // SUPERLIGHT 2 仅共用五键外形，写入能力仍由独立的格式与采证检查决定。
+    if (!entry && link_support(id) && identity_has_pid(id, 0xc09b) && identity_has_pid(id, 0x40a9))
+        entry = physical_layout(mouse_model(0xc094));
+    const auto count = app.draft->original.buttons.size();
+    return entry && (count == entry->names.size() || count == entry->min_buttons) ? entry : nullptr;
+}
+
+std::span<const wchar_t* const> physical_buttons(const Window& app) {
+    const auto* entry = editor_layout(app);
+    return entry ? entry->names.first(app.draft->original.buttons.size()) : std::span<const wchar_t* const>{};
+}
+
+const wchar_t* callout_label(const Window& app, DiagramKind kind, unsigned slot) {
+    if (kind == DiagramKind::g502x) {
+        if ((slot == 9 || slot == 10) && mouse_model(app.base->snapshot.identity)->usb_pid != 0xc098)
+            return slot == 9 ? L"左键旁上键" : L"左键旁下键";
+        return diagram_labels.at(slot);
+    }
+    if (kind == DiagramKind::g604 && slot >= 3 && slot <= 10) {
+        constexpr std::array names{L"G4 下排前", L"G5 下排中", L"G6 下排后", L"G7 上排前",
+                                   L"G8 上排中", L"G9 上排后", L"DPI−", L"DPI+"};
+        return names.at(slot - 3);
+    }
+    if (kind == DiagramKind::legacy && slot >= 3 && slot <= 8) {
+        constexpr std::array names{L"G4 后退", L"G5 前进", L"DPI Shift", L"G7 下键", L"G8 上键", L"G9 配置"};
+        return names.at(slot - 3);
+    }
+    if (kind == DiagramKind::g903 && (slot == 5 || slot == 6)) return slot == 5 ? L"G6 右后键" : L"G7 右前键";
+    return physical_buttons(app)[slot];
 }
 
 POINT diagram_point(POINT point, RECT area) {
     return {MulDiv(point.x, area.right, 400), MulDiv(point.y, area.bottom, 184)};
 }
 
-/** 保持原图比例，在各视角预留的空间内居中，以便坐标始终和实物一致。 */
-RECT photo_bounds(RECT area, MouseView view, const BITMAP& bitmap) {
-    const auto limits = view == MouseView::top ? RECT{113, 1, 285, 181} : RECT{145, 1, 351, 181};
+/** 保持原图比例，在各视角预留的空间内居中，以便坐标始终和鼠标一致。 */
+RECT fit_bounds(RECT area, RECT limits, int aspect_w, int aspect_h) {
     const auto a = diagram_point({limits.left, limits.top}, area);
     const auto b = diagram_point({limits.right, limits.bottom}, area);
     int width = b.x - a.x, height = b.y - a.y;
-    if (MulDiv(width, bitmap.bmHeight, bitmap.bmWidth) <= height) height = MulDiv(width, bitmap.bmHeight, bitmap.bmWidth);
-    else width = MulDiv(height, bitmap.bmWidth, bitmap.bmHeight);
+    if (MulDiv(width, aspect_h, aspect_w) <= height) height = MulDiv(width, aspect_h, aspect_w);
+    else width = MulDiv(height, aspect_w, aspect_h);
     const auto x = (a.x + b.x - width) / 2, y = (a.y + b.y - height) / 2;
     return {x, y, x + width, y + height};
 }
@@ -144,11 +318,18 @@ POINT photo_point(POINT point, RECT bounds) {
             bounds.top + MulDiv(point.y, bounds.bottom - bounds.top, 1000)};
 }
 
-/** 实物图只使用已核对的 11 键板载布局。未知布局的可读数据仍使用协议槽位标签。 */
-bool known_diagram(const Window& app) {
-    const auto* model = app.base ? g502_model(app.base->snapshot.identity) : nullptr;
-    return model && model->usb_pid == 0xc098 && app.draft && app.draft->original.buttons.size() == physical.size() &&
-        app.base->snapshot.caps.descriptor[1] == 3;
+DiagramKind diagram_kind(const Window& app) {
+    const auto* entry = editor_layout(app);
+    return entry ? entry->kind : DiagramKind::none;
+}
+
+bool has_diagram_views(DiagramKind kind) { return kind != DiagramKind::none && kind != DiagramKind::g304; }
+
+/** G502 X 侧视图沿用原有右偏构图，新插图居中以容纳两侧标签。 */
+RECT photo_bounds(RECT area, DiagramKind kind, MouseView view, const BITMAP& bitmap) {
+    const RECT limits = kind == DiagramKind::g502x && view == MouseView::side
+        ? RECT{145, 1, 351, 181} : RECT{113, 1, 285, 181};
+    return fit_bounds(area, limits, bitmap.bmWidth, bitmap.bmHeight);
 }
 
 /** 名称对应设备使用的 USB HID 键码，编码器支持的其他值保留数字名称。 */
@@ -322,46 +503,35 @@ std::optional<DpiMarker> marker_at(const Window& app, HWND canvas, POINT point) 
     return hit;
 }
 
-void fill(HDC dc, RECT rect, COLORREF color) {
-    SetDCBrushColor(dc, color);
-    FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-}
-void line(HDC dc, int x1, int y1, int x2, int y2, COLORREF color) {
-    SetDCPenColor(dc, color);
-    MoveToEx(dc, x1, y1, nullptr);
-    LineTo(dc, x2, y2);
-}
-
-/** 使用一条 GDI 描边绘制表面，圆角外侧由调用方先填入控件所在表面。 */
-void rounded(HDC dc, RECT rect, int radius, COLORREF background, COLORREF border) {
-    const auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-    const auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCBrushColor(dc, background);
-    SetDCPenColor(dc, border);
-    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius * 2, radius * 2);
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-}
-
-/** 按现有表面色混合单像素明暗边，不需要位图、模糊滤镜或持续重绘。 */
-COLORREF mix(COLORREF base, COLORREF tint, int percent) {
-    const auto channel = [percent](int a, int b) { return (a * (100 - percent) + b * percent) / 100; };
-    return RGB(channel(GetRValue(base), GetRValue(tint)), channel(GetGValue(base), GetGValue(tint)),
-               channel(GetBValue(base), GetBValue(tint)));
-}
-
-/** 按钮上沿受光，输入槽和按下态反向受光。高对比度下只保留系统色描边。 */
-void relief(HDC dc, RECT box, int radius, COLORREF face, COLORREF border,
-            const Window::Palette& palette, bool inset_face = false) {
-    rounded(dc, box, radius, face, border);
-    if (palette.high_contrast || box.right - box.left <= 2 * radius) return;
-    const auto light = mix(face, palette.text, inset_face ? 4 : 8);
-    const auto shade = mix(face, RGB(0, 0, 0), inset_face ? 32 : 22);
-    const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-    line(dc, box.left + radius, box.top + 1, box.right - radius, box.top + 1, inset_face ? shade : light);
-    line(dc, box.left + radius, box.bottom - 2, box.right - radius, box.bottom - 2, inset_face ? light : shade);
-    SelectObject(dc, pen);
-}
+struct DibSurface {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previous = nullptr;
+    std::uint32_t* bits = nullptr;
+    DibSurface(HDC ref_dc, int width, int height) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        dc = CreateCompatibleDC(ref_dc);
+        void* raw = nullptr;
+        bitmap = dc ? CreateDIBSection(ref_dc, &info, DIB_RGB_COLORS, &raw, nullptr, 0) : nullptr;
+        if (dc && bitmap && raw) {
+            bits = static_cast<std::uint32_t*>(raw);
+            previous = SelectObject(dc, bitmap);
+        }
+    }
+    DibSurface(const DibSurface&) = delete;
+    DibSurface& operator=(const DibSurface&) = delete;
+    ~DibSurface() {
+        if (dc && previous) SelectObject(dc, previous);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+    }
+};
 
 /**
  * 按当前按钮前景色和 DPI 尺寸以 4 倍超采样栅格化 GitHub 标志轮廓，
@@ -373,36 +543,7 @@ void paint_github_icon(HDC dc, RECT rect, COLORREF foreground, int target_size) 
     if (icon_size <= 0) return;
     constexpr int oversample = 4;
     const int super_size = icon_size * oversample;
-    struct DibSurface {
-        HDC dc = nullptr;
-        HBITMAP bitmap = nullptr;
-        HGDIOBJ previous = nullptr;
-        std::uint32_t* bits = nullptr;
-        DibSurface(HDC ref_dc, int size) {
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(info.bmiHeader);
-            info.bmiHeader.biWidth = size;
-            info.bmiHeader.biHeight = -size;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            dc = CreateCompatibleDC(ref_dc);
-            void* raw = nullptr;
-            bitmap = dc ? CreateDIBSection(ref_dc, &info, DIB_RGB_COLORS, &raw, nullptr, 0) : nullptr;
-            if (dc && bitmap && raw) {
-                bits = static_cast<std::uint32_t*>(raw);
-                previous = SelectObject(dc, bitmap);
-            }
-        }
-        DibSurface(const DibSurface&) = delete;
-        DibSurface& operator=(const DibSurface&) = delete;
-        ~DibSurface() {
-            if (dc && previous) SelectObject(dc, previous);
-            if (bitmap) DeleteObject(bitmap);
-            if (dc) DeleteDC(dc);
-        }
-    };
-    DibSurface super(dc, super_size), out(dc, icon_size);
+    DibSurface super(dc, super_size, super_size), out(dc, icon_size, icon_size);
     if (!super.bits || !out.bits) return;
     std::fill_n(super.bits, static_cast<std::size_t>(super_size) * static_cast<std::size_t>(super_size), 0u);
     auto pt = [&](double x, double y) -> POINT {
@@ -474,6 +615,133 @@ void paint_github_icon(HDC dc, RECT rect, COLORREF foreground, int target_size) 
     const int top = (rect.top + rect.bottom - icon_size) / 2;
     AlphaBlend(dc, left, top, icon_size, icon_size, out.dc, 0, 0, icon_size, icon_size,
                {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+}
+
+/** 以 4 倍超采样绘制 G304 / G305 俯视矢量示意图，随主题和高对比度配色自动适配。 */
+void paint_g304_schematic(HDC dc, RECT bounds, const Window::Palette& color, unsigned selected_slot, int pen_px) {
+    const int width = static_cast<int>(bounds.right - bounds.left);
+    const int height = static_cast<int>(bounds.bottom - bounds.top);
+    if (width <= 0 || height <= 0) return;
+    constexpr int oversample = 4;
+    const int super_w = width * oversample, super_h = height * oversample;
+    DibSurface super(dc, super_w, super_h), out(dc, width, height);
+    if (!super.bits || !out.bits) return;
+    fill(super.dc, {0, 0, super_w, super_h}, color.plot);
+
+    auto pt = [&](double x, double y) -> POINT {
+        return {static_cast<LONG>(std::lround(x * super_w / 1000.0)),
+                static_cast<LONG>(std::lround(y * super_h / 1000.0))};
+    };
+    const int stroke = std::max(4, pen_px * oversample);
+    const int seam_stroke = std::max(3, stroke * 3 / 4);
+    auto capsule = [&](double x1, double y1, double x2, double y2, double radius,
+                       COLORREF face, COLORREF edge, int edge_width) {
+        const auto a = pt(x1, y1), b = pt(x2, y2);
+        const int r = static_cast<int>(std::lround(radius * super_w / 1000.0));
+        const auto pen = CreatePen(PS_SOLID, edge_width, edge);
+        const auto old_pen = SelectObject(super.dc, pen ? pen : GetStockObject(DC_PEN));
+        const auto old_brush = SelectObject(super.dc, GetStockObject(DC_BRUSH));
+        if (!pen) SetDCPenColor(super.dc, edge);
+        SetDCBrushColor(super.dc, face);
+        RoundRect(super.dc, a.x, a.y, b.x, b.y, 2 * r, 2 * r);
+        SelectObject(super.dc, old_brush);
+        SelectObject(super.dc, old_pen);
+        if (pen) DeleteObject(pen);
+    };
+
+    // 侧键先画在左腰边沿下方，由机身轮廓顺滑遮住内侧边缘。
+    capsule(134, 336, 224, 462, 24, selected_slot == 4 ? color.accent_bg : color.field,
+            selected_slot == 4 ? color.accent : color.border, stroke);
+    capsule(128, 478, 218, 608, 24, selected_slot == 3 ? color.accent_bg : color.field,
+            selected_slot == 3 ? color.accent : color.border, stroke);
+
+    const std::array<POINT, 18> contour{{
+        pt(645, 38), pt(756, 78), pt(778, 170),
+        pt(796, 260), pt(834, 410), pt(828, 560),
+        pt(820, 770), pt(700, 962), pt(500, 962),
+        pt(300, 962), pt(180, 770), pt(172, 560),
+        pt(166, 410), pt(204, 260), pt(222, 170),
+        pt(244, 78), pt(355, 38), pt(500, 38)
+    }};
+    {
+        const auto body_pen = CreatePen(PS_SOLID, stroke, color.border);
+        const auto old_pen = SelectObject(super.dc, body_pen ? body_pen : GetStockObject(DC_PEN));
+        const auto old_brush = SelectObject(super.dc, GetStockObject(DC_BRUSH));
+        if (!body_pen) SetDCPenColor(super.dc, color.border);
+        SetDCBrushColor(super.dc, color.raised);
+        const auto start = contour.back();
+        BeginPath(super.dc);
+        MoveToEx(super.dc, start.x, start.y, nullptr);
+        PolyBezierTo(super.dc, contour.data(), static_cast<DWORD>(contour.size()));
+        CloseFigure(super.dc);
+        EndPath(super.dc);
+        StrokeAndFillPath(super.dc);
+        SelectObject(super.dc, old_brush);
+        SelectObject(super.dc, old_pen);
+        if (body_pen) DeleteObject(body_pen);
+    }
+
+    {
+        const auto seam_pen = CreatePen(PS_SOLID, seam_stroke, color.divider);
+        const auto old_pen = SelectObject(super.dc, seam_pen ? seam_pen : GetStockObject(DC_PEN));
+        if (!seam_pen) SetDCPenColor(super.dc, color.divider);
+        const auto seam_start = pt(202, 386);
+        const std::array<POINT, 3> seam{{pt(350, 422), pt(650, 422), pt(798, 386)}};
+        MoveToEx(super.dc, seam_start.x, seam_start.y, nullptr);
+        PolyBezierTo(super.dc, seam.data(), static_cast<DWORD>(seam.size()));
+        const auto split = [&](double y1, double y2) {
+            const auto p1 = pt(500, y1), p2 = pt(500, y2);
+            MoveToEx(super.dc, p1.x, p1.y, nullptr);
+            LineTo(super.dc, p2.x, p2.y);
+        };
+        split(42, 128);
+        split(300, 312);
+        split(374, 412);
+        SelectObject(super.dc, old_pen);
+        if (seam_pen) DeleteObject(seam_pen);
+    }
+
+    capsule(444, 134, 556, 294, 44, selected_slot == 2 ? color.accent_bg : color.field,
+            selected_slot == 2 ? color.accent : color.border, stroke);
+    {
+        const auto tread_pen = CreatePen(PS_SOLID, std::max(2, seam_stroke),
+                                         selected_slot == 2 ? color.accent : color.divider);
+        const auto old_pen = SelectObject(super.dc, tread_pen ? tread_pen : GetStockObject(DC_PEN));
+        if (!tread_pen) SetDCPenColor(super.dc, color.divider);
+        for (const double y : {180.0, 214.0, 248.0}) {
+            const auto l = pt(468, y), r = pt(532, y);
+            MoveToEx(super.dc, l.x, l.y, nullptr);
+            LineTo(super.dc, r.x, r.y);
+        }
+        SelectObject(super.dc, old_pen);
+        if (tread_pen) DeleteObject(tread_pen);
+    }
+    capsule(464, 316, 536, 370, 22, selected_slot == 5 ? color.accent_bg : color.field,
+            selected_slot == 5 ? color.accent : color.border, stroke);
+    GdiFlush();
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            unsigned sum_r = 0, sum_g = 0, sum_b = 0;
+            for (int sy = 0; sy < oversample; ++sy) {
+                const auto* row_bits = super.bits +
+                    static_cast<std::size_t>(y * oversample + sy) * static_cast<std::size_t>(super_w) +
+                    static_cast<std::size_t>(x * oversample);
+                for (int sx = 0; sx < oversample; ++sx) {
+                    const auto px = row_bits[sx];
+                    sum_r += (px >> 16) & 0xffu;
+                    sum_g += (px >> 8) & 0xffu;
+                    sum_b += px & 0xffu;
+                }
+            }
+            const auto r = static_cast<std::uint32_t>((sum_r + 8u) / 16u);
+            const auto g = static_cast<std::uint32_t>((sum_g + 8u) / 16u);
+            const auto b = static_cast<std::uint32_t>((sum_b + 8u) / 16u);
+            out.bits[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)] =
+                (r << 16) | (g << 8) | b;
+        }
+    }
+    BitBlt(dc, bounds.left, bounds.top, width, height, out.dc, 0, 0, SRCCOPY);
 }
 
 /** 仅在指针进入或离开时刷新状态。按钮按下、原生焦点及组合框交互仍由 Win32 管理。 */
@@ -757,35 +1025,7 @@ std::uint16_t parse_dpi(const std::wstring& text) {
 
 /** 默认使用深色主题；系统开启高对比度时改用系统颜色并同步标题栏。 */
 void Window::theme() {
-    HIGHCONTRASTW contrast{sizeof(contrast), 0, nullptr};
-    const auto high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-                              (contrast.dwFlags & HCF_HIGHCONTRASTON);
-    if (high_contrast) {
-        const auto surface = GetSysColor(COLOR_WINDOW);
-        const auto text = GetSysColor(COLOR_WINDOWTEXT);
-        color = {.bg = surface, .panel = surface, .dpi_panel = surface, .dpi_card = surface,
-                 .plot = surface, .dpi_plot = surface,
-                 .field = surface, .raised = surface, .read_only = surface,
-                 .border = text, .divider = text, .text = text, .secondary = text, .disabled = GetSysColor(COLOR_GRAYTEXT),
-                 .accent = GetSysColor(COLOR_HIGHLIGHT), .on_accent = GetSysColor(COLOR_HIGHLIGHTTEXT),
-                 .accent_bg = surface, .hover = surface, .pressed = surface, .warning = text, .ok = text,
-                 .high_contrast = true};
-    } else {
-        // 档位卡片底色介于面板与凸起按钮之间，避免静态容器抢过内部输入槽与按钮的视觉重心。
-        color = {.bg = RGB(10, 16, 24), .panel = RGB(24, 42, 61), .dpi_panel = RGB(21, 36, 52),
-                 .dpi_card = RGB(28, 46, 66),
-                 .plot = RGB(10, 18, 29), .dpi_plot = RGB(9, 16, 26),
-                 .field = RGB(15, 28, 43), .raised = RGB(34, 53, 73), .read_only = RGB(21, 33, 47),
-                 .border = RGB(87, 119, 151), .divider = RGB(48, 72, 96), .text = RGB(255, 255, 255),
-                 .secondary = RGB(217, 228, 240), .disabled = RGB(125, 144, 161),
-                 .accent = RGB(96, 223, 204), .on_accent = RGB(8, 36, 36), .accent_bg = RGB(20, 56, 58),
-                 .hover = RGB(43, 67, 92), .pressed = RGB(19, 34, 50),
-                 .warning = RGB(251, 196, 119), .ok = RGB(144, 210, 172), .high_contrast = false};
-    }
-    const BOOL dark = !high_contrast;
-    const COLORREF caption = high_contrast ? DWMWA_COLOR_DEFAULT : color.bg;
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
-    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+    color = apply_window_theme(hwnd);
     if (bg_brush) DeleteObject(bg_brush);
     if (panel_brush) DeleteObject(panel_brush);
     if (dpi_panel_brush) DeleteObject(dpi_panel_brush);
@@ -826,7 +1066,7 @@ void Window::create_view() {
         SendMessageW(child, CB_SETMINVISIBLE, 7, 0);
         return child;
     };
-    title = label(L"罗技 G502 系列");
+    title = label(L"罗技游戏鼠标");
     summary = label(L"");
     battery = make(L"STATIC", L"", SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX);
     battery_icon = make(L"STATIC", L"", 0);
@@ -879,8 +1119,8 @@ void Window::create_view() {
 
     mouse_body = make(L"STATIC", L"", SS_NOTIFY);
     SetWindowSubclass(mouse_body, canvas_proc, 2, reinterpret_cast<DWORD_PTR>(this));
-    for (unsigned i = 0; i < diagram_labels.size(); ++i)
-        button(diagram_first + static_cast<int>(i), diagram_labels[i]);
+    for (unsigned i = 0; i < max_callouts; ++i)
+        button(diagram_first + static_cast<int>(i), L"");
     button(top_view_id, L"俯视图");
     button(side_view_id, L"左侧视图");
     dropdown(slot_id);
@@ -1060,7 +1300,9 @@ void Window::layout_view() {
     move(default_id, inner, options_y, combo_width, 195);
     move(shift_id, inner + combo_width + gap, options_y, content_width - combo_width - gap, 195);
 
-    const bool has_diagram = known_diagram(*this);
+    const auto kind = diagram_kind(*this);
+    const bool has_diagram = kind != DiagramKind::none;
+    const bool has_views = has_diagram_views(kind);
     const int editor_gap = std::min(extra / 20, 12);
     // 为修饰键预留两行，避免切换动作时正在操作的下拉框移动。
     const int editor_height = 222 + editor_gap;
@@ -1068,17 +1310,16 @@ void Window::layout_view() {
     const int mapping_x = inner + (content_width - mapping_width) / 2;
     const int diagram_width = std::max(296, mapping_width * 52 / 100);
     const int body_height = view.panel_bottom() - inset - content_top;
-    const int diagram_height = std::min(body_height - quiet_row - gap, 336);
-    const int mapping_height = std::max(diagram_height + quiet_row + gap, editor_height);
-    // 在页面说明下方的可用区域居中实物图和绑定表单。短窗口保留控件的最小间距。
+    const int diagram_height = has_views ? std::min(body_height - quiet_row - gap, 336) : std::min(body_height, 360);
+    const int mapping_height = std::max(diagram_height + (has_views ? quiet_row + gap : 0), editor_height);
+    // 在页面说明下方的可用区域居中示意图和绑定表单。短窗口保留控件的最小间距。
     const int diagram_y = content_top + std::max(0, (body_height - mapping_height) / 2);
     const int switch_y = diagram_y + diagram_height + gap;
     position(mouse_body, mapping_x, diagram_y, diagram_width, diagram_height);
     const auto diagram = view.pixels(*this, mapping_x, diagram_y, diagram_width, diagram_height);
     const RECT area{0, 0, diagram.right - diagram.left, diagram.bottom - diagram.top};
-    // 两个视角的标签槽位互斥，提前放好位置。切换时只改变可见性。
-    for (const auto angle : {MouseView::top, MouseView::side}) {
-        for (const auto& item : callouts(angle)) {
+    auto place_callouts = [&](std::span<const Callout> list) {
+        for (const auto& item : list) {
             const auto left = diagram_point({item.label.left, item.label.top}, area).x + diagram.left;
             const auto right = diagram_point({item.label.right, item.label.bottom}, area).x + diagram.left;
             const auto center = diagram_point({0, (item.label.top + item.label.bottom) / 2}, area).y + diagram.top;
@@ -1086,7 +1327,10 @@ void Window::layout_view() {
             positions.emplace_back(control(diagram_first + static_cast<int>(item.slot)),
                                    RECT{left, top, right, top + scale(quiet_row)});
         }
-    }
+    };
+    place_callouts(callouts(kind, mouse_view));
+    layout_kind = kind;
+    layout_mouse_view = mouse_view;
     constexpr int top_width = 86, side_width = 94;
     const int switch_x = mapping_x + (diagram_width - top_width - gap - side_width) / 2;
     move(top_view_id, switch_x, switch_y, top_width, quiet_row);
@@ -1287,8 +1531,7 @@ void Window::render() {
     };
     auto show = [&](int id, bool visible) { visibility(control(id), visible); };
     const auto* live = fresh && selected ? &devices.at(*selected).snapshot : nullptr;
-    const auto* model = base ? g502_model(base->snapshot.identity) : nullptr;
-    put(title, model ? widen(model->name) : L"罗技 G502 系列");
+    put(title, base ? widen(mouse_display_name(base->snapshot.identity)) : L"罗技游戏鼠标");
     std::wstring info;
     if (live) {
         const auto profile = live->mode == 1 && live->active_sector ? L"生效配置 " + std::to_wstring(live->active_sector) :
@@ -1310,8 +1553,7 @@ void Window::render() {
     std::vector<std::wstring> device_names, profile_names;
     for (const auto& device : devices) {
         const auto& snapshot = device.snapshot;
-        const auto* device_model = g502_model(snapshot.identity);
-        auto name = widen(device_model ? device_model->name : snapshot.identity.name) +
+        auto name = widen(mouse_display_name(snapshot.identity)) +
                     L" · " + (snapshot.connection == Connection::wired ? L"USB" : L"接收器");
         if (devices.size() > 1) name = std::to_wstring(device_names.size() + 1) + L". " + name;
         device_names.push_back(std::move(name));
@@ -1378,6 +1620,9 @@ void Window::render() {
 
     put(page_title, showing_settings ? L"应用设置" :
         show_dpi ? L"DPI 灵敏度" : show_mapping ? L"普通层按键映射" : L"回报率");
+    const auto map_kind = diagram_kind(*this);
+    if (photo_kind != DiagramKind::none && map_kind != photo_kind) release_photos();
+    const auto physical = show_mapping && draft ? physical_buttons(*this) : std::span<const wchar_t* const>{};
     if (!draft) {
         put(page_hint, working ? L"正在读取板载配置……" : !base ? L"连接或唤醒鼠标后，点击「重新读取」。" :
             L"读取有效的板载配置后，即可查看此页设置。");
@@ -1389,7 +1634,9 @@ void Window::render() {
         else if (issue.empty()) hint = L"点击档位可实时试用。拖动节点或输入数值可调整 DPI。";
         put(page_hint, hint);
     } else if (show_mapping) {
-        put(page_hint, known_diagram(*this) ? L"选择实物图上的按键，或从列表选择按键。" : L"从列表选择板载按键槽位。");
+        put(page_hint, map_kind != DiagramKind::none
+            ? L"点击左侧按键或从下拉列表选择要修改的按键。"
+            : (!physical.empty() ? L"从下拉列表选择物理按键与当前绑定。" : L"从下拉列表选择板载槽位与当前功能。"));
     } else put(page_hint, L"高回报率可能增加系统处理鼠标输入的开销。");
 
     visibility(dpi_track, show_dpi && draft);
@@ -1436,14 +1683,22 @@ void Window::render() {
         InvalidateRect(dpi_track, nullptr, FALSE);
     }
 
-    const bool mapping = show_mapping && draft.has_value(), diagram = mapping && known_diagram(*this);
+    const bool mapping = show_mapping && draft.has_value(), diagram = mapping && map_kind != DiagramKind::none;
+    const bool has_views = diagram && has_diagram_views(map_kind);
+    // 切换鼠标后，同一槽号可能在另一视图，也可能超过新鼠标的键数。
+    if (mapping && slot >= draft->original.buttons.size()) slot = 0;
+    if (diagram) mouse_view = has_views ? view_for_slot(map_kind, slot) : MouseView::top;
     visibility(mouse_body, diagram);
-    show(top_view_id, diagram);
-    show(side_view_id, diagram);
-    for (unsigned i = 0; i < physical.size(); ++i) {
+    show(top_view_id, has_views);
+    show(side_view_id, has_views);
+    for (unsigned i = 0; i < max_callouts; ++i) {
         const int id = diagram_first + static_cast<int>(i);
-        show(id, diagram && view_for_slot(i) == mouse_view);
-        if (diagram) enable(id, !working);
+        const bool visible = diagram && callout_visible(map_kind, mouse_view, i);
+        show(id, visible);
+        if (visible) {
+            put(control(id), callout_label(*this, map_kind, i));
+            enable(id, !working);
+        }
     }
     for (auto child : {mapping_current, mapping_preview}) visibility(child, mapping);
     show(slot_id, mapping);
@@ -1451,10 +1706,14 @@ void Window::render() {
     bool modifiers = false;
     if (mapping) {
         const auto& original = draft->original.buttons;
-        if (slot >= original.size()) slot = 0;
         std::vector<std::wstring> slot_names;
-        for (unsigned i = 0; i < original.size(); ++i)
-            slot_names.push_back(diagram ? L"实体按键 · " + std::wstring(physical.at(i)) : L"协议槽位 " + std::to_wstring(i));
+        for (unsigned i = 0; i < original.size(); ++i) {
+            const auto prefix = i < physical.size()
+                ? std::wstring(physical[i])
+                : L"槽位 " + std::to_wstring(i);
+            const auto edited = draft->buttons.contains(i) ? L" · 已改" : L"";
+            slot_names.push_back(prefix + L" · " + action_name(original.at(i)) + edited);
+        }
         combo(control(slot_id), slot_names, static_cast<int>(slot));
         enable(slot_id, !working);
         const bool writable = editable && slot != 0 && evidence_matches() &&
@@ -1523,7 +1782,7 @@ void Window::render() {
     enable(save_id, can_finish && draft && base && backend.writes_enabled() && issue.empty() &&
                    validation_issue().empty() && dirty());
     render_status();
-    if (relayout || (show_mapping && visibility_changed)) layout_view();
+    if (relayout || (show_mapping && (visibility_changed || map_kind != layout_kind || mouse_view != layout_mouse_view))) layout_view();
     else if (visibility_changed) RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_NOERASE);
     else {
         if (show_dpi && draft) {
@@ -1674,7 +1933,9 @@ void Window::input(int id, int notification) {
         const auto pos = static_cast<std::size_t>(index);
         if (id == default_id) draft->dpi.default_index = dpi_slots.at(pos);
         else if (id == shift_id) draft->dpi.shift_index = dpi_slots.at(pos);
-        else if (id == slot_id) { slot = static_cast<unsigned>(pos); mouse_view = view_for_slot(slot); }
+        else if (id == slot_id) {
+            slot = static_cast<unsigned>(pos);
+        }
         else if (id == action_id) {
             std::optional<Action> action = pos ? std::optional(actions.at(pos - 1)) : std::nullopt;
             if (action && action->kind == ActionKind::key && evidence->native_keyboard_verified) {
@@ -1686,12 +1947,13 @@ void Window::input(int id, int notification) {
         }
     } else if (notification == BN_CLICKED) {
         if (id == activate_id) draft->activate_profile = !draft->activate_profile;
-        else if (id >= diagram_first && id < diagram_first + static_cast<int>(physical.size())) {
+        else if (id >= diagram_first && id < diagram_first + static_cast<int>(max_callouts)) {
             select_mapping(static_cast<unsigned>(id - diagram_first));
             return;
         } else if (id == top_view_id || id == side_view_id) {
             mouse_view = id == top_view_id ? MouseView::top : MouseView::side;
-            if (view_for_slot(slot) != mouse_view) slot = callouts(mouse_view).front().slot;
+            const auto kind = diagram_kind(*this);
+            if (has_diagram_views(kind) && !callout_visible(kind, mouse_view, slot)) slot = callouts(kind, mouse_view).front().slot;
         }
         else if (id >= rate_first && id < rate_first + static_cast<int>(rates.size())) draft->rate_hz = rates.at(static_cast<std::size_t>(id - rate_first));
         else if (id >= modifier_first && id < modifier_first + 8) {
@@ -1776,13 +2038,13 @@ void Window::draw_item(const DRAWITEMSTRUCT& item, const Palette& palette, Butto
         label.resize(static_cast<std::size_t>(GetWindowTextW(item.hwndItem, label.data(), static_cast<int>(label.size()))));
         selected_item = (gear && showing_settings) || id == dpi_tab + static_cast<int>(page) ||
             (id == top_view_id && mouse_view == MouseView::top) || (id == side_view_id && mouse_view == MouseView::side) ||
-            (id >= diagram_first && id < diagram_first + static_cast<int>(physical.size()) && id == diagram_first + static_cast<int>(slot)) ||
+            (id >= diagram_first && id < diagram_first + static_cast<int>(max_callouts) && id == diagram_first + static_cast<int>(slot)) ||
             (draft && rate && id < rate_first + static_cast<int>(rates.size()) &&
              rates.at(static_cast<std::size_t>(id - rate_first)) == draft->rate_hz) ||
             (id >= modifier_first && id < modifier_first + 8 && label.starts_with(L"✓"));
     }
 
-    const bool diagram_label = id >= diagram_first && id < diagram_first + static_cast<int>(physical.size());
+    const bool diagram_label = id >= diagram_first && id < diagram_first + static_cast<int>(max_callouts);
     const auto surface = diagram_label ? palette.plot : in_panel ? palette.panel : palette.bg;
     auto foreground = disabled ? closed_combo && item.itemID != static_cast<UINT>(-1) ? palette.secondary :
         palette.disabled : palette.text;
@@ -2023,24 +2285,35 @@ void Window::paint_battery(HWND canvas, HDC dc) const {
  * 仅在按键页首次使用某个视图时加载，在进入托盘或退出时释放相应位图句柄。
  */
 HBITMAP Window::mouse_photo() {
+    const auto kind = diagram_kind(*this);
+    if (kind != photo_kind) release_photos();
+    photo_kind = kind;
+    if (!has_diagram_views(kind)) return nullptr;
     const auto index = static_cast<std::size_t>(mouse_view);
+    const int resource = static_cast<int>(kind) + static_cast<int>(index);
     auto& photo = photos.at(index);
-    if (!photo) photo = static_cast<HBITMAP>(LoadImageW(instance, MAKEINTRESOURCEW(201 + index),
+    if (!photo) photo = static_cast<HBITMAP>(LoadImageW(instance, MAKEINTRESOURCEW(resource),
                                                        IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION));
     return photo;
 }
 
-/** 使用和绘制相同的实物图坐标，窗口大小或 DPI 变化后热点仍贴在按键上。 */
+/** 使用和绘制相同的示意图坐标，窗口大小或 DPI 变化后热点仍贴在按键上。 */
 void Window::hit_mouse(HWND canvas, POINT point) {
-    if ((busy && !checking_profile) || !known_diagram(*this)) return;
+    const auto kind = diagram_kind(*this);
+    if ((busy && !checking_profile) || kind == DiagramKind::none) return;
     RECT area{};
-    BITMAP bitmap{};
     GetClientRect(canvas, &area);
-    if (!GetObjectW(mouse_photo(), sizeof(bitmap), &bitmap)) return;
-    const auto bounds = photo_bounds(area, mouse_view, bitmap);
+    RECT bounds{};
+    if (kind == DiagramKind::g304) {
+        bounds = fit_bounds(area, {124, 6, 276, 178}, 58, 100);
+    } else {
+        BITMAP bitmap{};
+        if (!GetObjectW(mouse_photo(), sizeof(bitmap), &bitmap)) return;
+        bounds = photo_bounds(area, kind, mouse_view, bitmap);
+    }
     long best = scale(12) * scale(12);
     std::optional<unsigned> nearest;
-    for (const auto& item : callouts(mouse_view)) {
+    for (const auto& item : callouts(kind, mouse_view)) {
         const auto anchor = photo_point(item.point, bounds);
         const auto dx = point.x - anchor.x, dy = point.y - anchor.y;
         const auto distance = dx * dx + dy * dy;
@@ -2061,36 +2334,44 @@ void Window::select_mapping(unsigned index) {
 }
 
 /**
- * 先在画布上混合预乘透明的实物图，再用归一化图片坐标绘制引线和热点。
+ * 先在画布上混合实物图或超采样示意图，再用归一化坐标绘制引线和热点。
  * 标签是独立的原生按钮，画布根据实际图像尺寸计算热点，使缩放与切换视角后仍能点选。
  */
 void Window::paint_mouse(HWND canvas, HDC dc) {
+    const auto kind = diagram_kind(*this);
+    if (kind == DiagramKind::none) return;
     RECT rect{};
     GetClientRect(canvas, &rect);
     fill(dc, rect, color.panel);
     relief(dc, rect, scale(8), color.plot, color.divider, color, true);
-    const auto photo = mouse_photo();
-    BITMAP bitmap{};
-    if (!GetObjectW(photo, sizeof(bitmap), &bitmap)) {
-        const auto old_font = SelectObject(dc, normal_font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, color.secondary);
-        DrawTextW(dc, L"实物图无法加载", -1, &rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
-        SelectObject(dc, old_font);
-        return;
+    RECT bounds{};
+    if (kind == DiagramKind::g304) {
+        bounds = fit_bounds(rect, {124, 6, 276, 178}, 58, 100);
+        paint_g304_schematic(dc, bounds, color, slot, std::max(1, scale(1)));
+    } else {
+        const auto photo = mouse_photo();
+        BITMAP bitmap{};
+        if (!GetObjectW(photo, sizeof(bitmap), &bitmap)) {
+            const auto old_font = SelectObject(dc, normal_font);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, color.secondary);
+            DrawTextW(dc, L"实物图无法加载", -1, &rect, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
+            SelectObject(dc, old_font);
+            return;
+        }
+        bounds = photo_bounds(rect, kind, mouse_view, bitmap);
+        auto source = CreateCompatibleDC(dc);
+        if (!source) return;
+        const auto old_photo = SelectObject(source, photo);
+        AlphaBlend(dc, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                   source, 0, 0, bitmap.bmWidth, bitmap.bmHeight, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+        SelectObject(source, old_photo);
+        DeleteDC(source);
     }
-    const auto bounds = photo_bounds(rect, mouse_view, bitmap);
-    auto source = CreateCompatibleDC(dc);
-    if (!source) return;
-    const auto old_photo = SelectObject(source, photo);
-    AlphaBlend(dc, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
-               source, 0, 0, bitmap.bmWidth, bitmap.bmHeight, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
-    SelectObject(source, old_photo);
-    DeleteDC(source);
 
     auto old_pen = SelectObject(dc, GetStockObject(DC_PEN));
     auto old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-    for (const auto& item : callouts(mouse_view)) {
+    for (const auto& item : callouts(kind, mouse_view)) {
         const auto p = photo_point(item.point, bounds);
         const auto accent = slot == item.slot ? color.accent : color.border;
         const bool left = item.label.right < 200;

@@ -498,12 +498,20 @@ INT_PTR CALLBACK confirm_proc(HWND dialog, UINT message, WPARAM w, LPARAM l) {
 
 }
 
+void Window::release_photos() {
+    for (auto& photo : photos) {
+        if (photo) DeleteObject(photo);
+        photo = nullptr;
+    }
+    photo_kind = DiagramKind::none;
+}
+
 Window::~Window() {
     if (worker.joinable()) worker.join();
     clear_tray_menu();
     for (auto font : {normal_font, small_font, title_font, heading_font, strong_font}) if (font) DeleteObject(font);
     for (auto brush : {bg_brush, panel_brush, dpi_panel_brush, field_brush}) if (brush) DeleteObject(brush);
-    for (auto photo : photos) if (photo) DeleteObject(photo);
+    release_photos();
 }
 
 bool Window::dirty() const {
@@ -792,11 +800,26 @@ void Window::accept_result() {
                         stale_draft ? Tone::warning : Tone::ok);
         }
     } else if (auto* imported = std::get_if<ImportedEvidence>(&outcome)) {
-        evidence = std::move(imported->evidence);
-        evidence_path = std::move(imported->path);
-        evidence_note.clear();
-        evidence_import_error.clear();
-        status_text(imported->remembered ? L"已载入鼠标验证文件。" : L"已载入验证文件，本次运行有效。", Tone::ok);
+        const bool unlisted = !mouse_model(imported->evidence.wired.identity);
+        bool accept_import = true;
+        if (was_importing && unlisted) {
+            const auto name = widen(imported->evidence.wired.identity.name);
+            const auto detail = L"“" + (name.empty() ? L"未命名鼠标" : name) +
+                L"”为未收录型号，板载格式兼容。载入后将使用此文件夹中的验证记录。\n\n确认载入此验证文件夹吗？";
+            accept_import = ask(L"确认载入未收录鼠标", detail, {{IDYES, L"载入"}, {IDCANCEL, L"取消"}}, IDCANCEL) == IDYES;
+        }
+        if (accept_import) {
+            if (unlisted && !imported->remembered)
+                imported->remembered = backend.remember_evidence(imported->path);
+            evidence = std::move(imported->evidence);
+            evidence_path = std::move(imported->path);
+            evidence_note.clear();
+            evidence_import_error.clear();
+            status_text(imported->remembered ? L"已载入鼠标验证文件。" : L"已载入验证文件，本次运行有效。", Tone::ok);
+        } else {
+            evidence_import_error.clear();
+            status_text(L"已取消载入未收录鼠标的验证文件。");
+        }
     } else if (auto* runtime = std::get_if<RuntimeSelection>(&outcome)) {
         if (selected) {
             devices.at(*selected).snapshot = std::move(runtime->snapshot);
@@ -960,7 +983,7 @@ void Window::change_profile(bool add) {
     prompt += L" 程序会先备份鼠标当前配置。";
     if (ask(operation, prompt, {{IDYES, add ? L"新增配置" : L"删除配置"}, {IDCANCEL, L"取消"}},
             IDCANCEL, add ? IDYES : 0, add ? 0 : IDYES) != IDYES ||
-        !access_issue().empty()) return;
+        !confirm_unlisted_write() || !access_issue().empty()) return;
     auto commit = [this, target = *target, source] {
         if (!access_issue().empty()) return;
         profile_change_target = target;
@@ -988,7 +1011,9 @@ void Window::choose_evidence() {
         status_text(L"正在检查所选文件是否适用于这只鼠标……");
         start([this, path] {
             auto record = backend.load_evidence(path);
-            return ImportedEvidence{std::move(record), path, backend.remember_evidence(path)};
+            const bool known = mouse_model(record.wired.identity) != nullptr;
+            // 未收录型号待用户确认载入后再写入注册表，避免取消导入时误记住新路径。
+            return ImportedEvidence{std::move(record), path, known ? backend.remember_evidence(path) : false};
         });
         if (!busy) {
             importing_evidence = false;
@@ -1003,6 +1028,25 @@ void Window::choose_evidence() {
     }
 }
 
+/** 每次运行按设备身份记录首次写入确认，取消后下次操作仍需确认。 */
+bool Window::confirm_unlisted_write() {
+    if (!base || mouse_model(base->snapshot.identity) != nullptr) return true;
+    const auto& id = base->snapshot.identity;
+    const auto key = std::pair{id.unit_id, id.model_id};
+    if (std::find(confirmed_unlisted_writes.begin(), confirmed_unlisted_writes.end(), key) != confirmed_unlisted_writes.end())
+        return true;
+    const auto name = widen(id.name);
+    const auto prompt = L"“" + (name.empty() ? L"未命名鼠标" : name) +
+        L"”为未收录型号，将按通用兼容格式（1–5）写入。\n\n保存或恢复前会备份配置。切换档位会立即生效。确认继续操作这只鼠标吗？";
+    if (ask(L"首次写入未收录鼠标", prompt, {{IDYES, L"继续"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES)
+        return false;
+    // 模态窗口仍会分发拔插消息，确认只适用于弹窗时选中的设备。
+    if (!base || base->snapshot.identity.unit_id != key.first || base->snapshot.identity.model_id != key.second ||
+        !access_issue().empty()) return false;
+    confirmed_unlisted_writes.push_back(key);
+    return true;
+}
+
 /**
  * 将草稿补丁和编辑前快照作为一个请求交给工作线程，服务据此检测外部写入。
  * 从主机模式切换时先取得用户确认，再检查模态期间有没有发生拔插或基准失效。
@@ -1014,6 +1058,7 @@ void Window::save(bool exit) {
     const auto validation = validation_issue();
     if (!base || !draft || !dirty() || !issue.empty() || !validation.empty()) return;
     if (stop_preview([this, exit] { save(exit); })) return;
+    if (!confirm_unlisted_write()) return;
     const bool switch_mode = base->snapshot.mode != 1;
     if (switch_mode && ask(L"使用鼠标的板载配置", L"保存会让鼠标切换到板载模式。此后鼠标将使用内置配置。",
                           {{IDYES, L"切换并保存"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES) return;
@@ -1058,7 +1103,7 @@ void Window::restore() {
     if (dirty()) prompt += L" 恢复成功后将清除本地草稿。";
     if (switch_mode) prompt += L" 鼠标将切换到板载模式。";
     if (ask(L"恢复板载配置", prompt, {{IDYES, L"恢复并启用"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES ||
-        !access_issue().empty()) return;
+        !confirm_unlisted_write() || !access_issue().empty()) return;
     Patch target;
     target.sector = sector;
     WriteRequest request{*base, *evidence, target, {}, path, switch_mode};
@@ -1140,6 +1185,7 @@ void Window::close_window() {
 int Window::ask(std::wstring_view title_text, std::wstring_view description,
                 const std::vector<std::pair<int, const wchar_t*>>& choices, int default_id,
                 int primary_id, int danger_id) {
+    if (confirm_override) return confirm_override(title_text, description);
     Confirmation confirmation{*this, DialogAppearance(color), std::wstring(title_text), std::wstring(description),
                               choices, default_id, primary_id, danger_id};
     modal = true;
@@ -1226,10 +1272,7 @@ void Window::minimize(bool keep_taskbar) {
     hidden = tray_available && !keep_taskbar;
     ShowWindow(hwnd, hidden ? SW_HIDE : SW_SHOWMINNOACTIVE);
     // 后台无需保留实物图，重新打开按键页时再加载位图。
-    for (auto& photo : photos) {
-        if (photo) DeleteObject(photo);
-        photo = nullptr;
-    }
+    release_photos();
 }
 
 /** 托盘或任务栏恢复后重新核对设备；唤起已经打开的窗口只请求前台焦点。 */
@@ -1660,7 +1703,7 @@ void Window::switch_runtime(std::uint16_t target, std::optional<std::uint8_t> dp
     const bool switch_mode = base->snapshot.mode != 1;
     if (switch_mode && (dpi_slot || ask(L"使用鼠标的板载配置", L"鼠标将切换到板载模式并启用所选配置。",
                                       {{IDYES, L"切换配置"}, {IDCANCEL, L"取消"}}, IDCANCEL) != IDYES)) return;
-    if (!access_issue().empty()) return;
+    if (!confirm_unlisted_write() || !access_issue().empty()) return;
     status_text(L"正在切换并核对运行设置……");
     start([this, device = *base, record = *evidence, target, dpi_slot, switch_mode] {
         return RuntimeSelection{backend.switch_runtime(device, record, target, dpi_slot, switch_mode),
@@ -1739,7 +1782,7 @@ LRESULT Window::dispatch(UINT message_id, WPARAM w, LPARAM l) {
                 const auto* start = match + prefix.size();
                 wchar_t* end = nullptr;
                 const auto pid = std::wcstoul(start, &end, 16);
-                if (end == start + 4 && g502_usb_connection(0x046d, static_cast<std::uint16_t>(pid)))
+                if (end == start + 4 && mouse_usb_connection(0x046d, static_cast<std::uint16_t>(pid)))
                     connection_changed();
             }
         }

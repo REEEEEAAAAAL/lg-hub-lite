@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -35,6 +36,7 @@ struct Transport {
     virtual Bytes receive(Clock::time_point, const std::atomic_bool&) = 0;
     virtual void discard_input() = 0;
 };
+struct ButtonInfo;
 class Protocol {
     Transport& transport_;
     std::uint8_t device_;
@@ -46,6 +48,12 @@ public:
                std::chrono::milliseconds timeout = std::chrono::milliseconds(1200),
                const std::atomic_bool* cancel = nullptr);
     std::uint8_t feature(std::uint16_t id);
+    /**
+     * 在接收队列就绪后提示用户，等待目标鼠标一次完整的单键按下与释放。
+     * 主动检测限时开启 0x8110 报告，纯只读构建只能接收设备已开启的报告。
+     */
+    std::optional<unsigned> observe_button(const ButtonInfo&, unsigned seconds, bool enable_reports,
+                                           const std::function<void()>& ready, const std::atomic_bool& cancel);
 };
 Bytes read_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, std::uint16_t size);
 void write_memory_sector(Protocol&, std::uint8_t feature, std::uint16_t sector, const Bytes&);
@@ -66,18 +74,23 @@ public:
 };
 
 enum class Connection : std::uint8_t { wired = 1, wireless = 2 };
+enum class LinkSupport : std::uint8_t { wired_only = 1, receiver_only = 2, wired_and_receiver = 3 };
 struct Identity {
     std::string name;
     Bytes unit_id, model_id, firmware;
     bool operator==(const Identity&) const = default;
 };
-struct G502Model {
+struct MouseModel {
+    // 对应连接不存在时该 PID 为 0。无线 PID 属于配对鼠标，不是接收器 USB PID。
     std::uint16_t usb_pid, wireless_pid;
     std::string_view name;
 };
 /** 由 USB PID 查找直接连接的型号，由 HID++ model ID 查找实际鼠标。接收器 PID 不参与型号识别。 */
-const G502Model* g502_model(std::uint16_t usb_pid);
-const G502Model* g502_model(const Identity&);
+const MouseModel* mouse_model(std::uint16_t usb_pid);
+const MouseModel* mouse_model(const Identity&);
+/** 按已收录型号表或 HID++ model ID 判定可用连接形态；冲突 ID 与非鼠标 PID 返回空。 */
+std::optional<LinkSupport> link_support(const Identity&);
+bool identity_has_pid(const Identity&, std::uint16_t pid);
 bool same_device(const Identity&, const Identity&);
 struct Capabilities {
     Bytes descriptor; // 0x8100 的完整 16 字节描述；未知格式仍保留供诊断。
@@ -145,7 +158,7 @@ struct Patch {
 Bytes apply_patch(const Snapshot&, const Patch&);
 Patch read_patch(const std::filesystem::path&);
 
-// 两份稳定快照验证存储格式。纯有线型号使用独立的第二份 USB 捕获。
+// 两份稳定快照验证存储格式。单连接型号在重新连接后独立采集第二次。
 struct Evidence {
     Snapshot wired, second;
     std::vector<unsigned> verified_buttons;
@@ -160,7 +173,7 @@ struct Evidence {
 bool same_save_baseline(const Snapshot&, const Snapshot&);
 /** 校验两份捕获的连接方式、设备身份、能力及原始板载数据。 */
 void validate_captures(const Snapshot& wired, const Snapshot& second);
-/** second 为空时，按型号在第一份快照旁读取 wireless.lghsnap 或 wired-repeat.lghsnap。 */
+/** second 为空时，按型号在第一份快照旁读取另一连接或同类连接重连后的快照。 */
 Evidence read_evidence(const std::filesystem::path& wired, const std::filesystem::path& second,
                        const std::filesystem::path& acceptance);
 struct Device {

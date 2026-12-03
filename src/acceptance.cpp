@@ -1,4 +1,4 @@
-#include "lgh/windows.hpp"
+#include "guide_window.hpp"
 #include <windows.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -66,6 +66,7 @@ struct Session {
     std::vector<Case> tests=cases();
     std::size_t current=0;
     HWND window=nullptr,text=nullptr,apply=nullptr,inspect=nullptr,next=nullptr,finish=nullptr;
+    GuideFrame* frame=nullptr;
     std::wstring physical,status=L"正在读取设备并创建原始备份……";
     std::jthread worker;
     std::map<HANDLE,bool> devices;
@@ -474,6 +475,7 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
             if(LOWORD(w)==finish_id) SendMessageW(window,WM_CLOSE,0,0);
             return 0;
         case complete_message: session->completed(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
+        case WM_DPICHANGED: if(session->frame) session->frame->handle_dpi_changed(w,l); return 0;
         case WM_INPUT: session->input(reinterpret_cast<HRAWINPUT>(l)); return DefWindowProcW(window,message,w,l);
         case WM_APPCOMMAND: return TRUE; // 测试窗口消费媒体命令，避免转交其他应用；只以原始 HID 报告判定通过。
         case WM_CLOSE:
@@ -493,35 +495,28 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
 }
 int run_acceptance(const HidCollection& collection,std::uint8_t index,const Evidence& evidence,const std::filesystem::path& log,unsigned first_case,unsigned last_case) {
     // 此套用例使用该型号的音量键位置及原始配置，其他型号需要单独的实机步骤。
-    require(g502_model(evidence.wired.identity) == g502_model(0xc098),
+    require(mouse_model(evidence.wired.identity) == mouse_model(0xc098),
             "此验收流程仅适用于 G502 X LIGHTSPEED", Errc::unsupported);
     Session session(collection,index,evidence,log);
     if(!last_case) last_case=std::max(first_case,functional_cases);
     require(first_case>=1 && first_case<=last_case && last_case<=session.tests.size(),"Invalid acceptance range");
     session.first_case=first_case; session.last_case=last_case; session.current=first_case-1;
-    auto instance=GetModuleHandleW(nullptr);
-    WNDCLASSW klass{}; klass.lpfnWndProc=procedure; klass.hInstance=instance; klass.lpszClassName=L"LGHubLiteAcceptance";
-    klass.hCursor=LoadCursorW(nullptr,IDC_ARROW); klass.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
-    require(RegisterClassW(&klass)!=0,"Cannot register acceptance window");
-    auto window=CreateWindowExW(0,klass.lpszClassName,L"LG Hub Lite — 阶段二完整验收",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
-        CW_USEDEFAULT,CW_USEDEFAULT,850,530,nullptr,nullptr,instance,&session);
-    require(window!=nullptr,"Cannot create acceptance window");
-    session.text=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|WS_VISIBLE,22,20,790,355,window,nullptr,instance,nullptr);
-    auto button=[&](const wchar_t* text,int x,int id) { return CreateWindowExW(0,L"BUTTON",text,WS_CHILD|WS_VISIBLE|WS_TABSTOP, x,395,180,42,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr); };
-    session.apply=button(L"应用本项",22,apply_id); session.inspect=button(L"读取/确认结果",220,inspect_id);
-    session.next=button(L"恢复后下一项",418,next_id); session.finish=button(L"恢复并结束",616,finish_id);
-    auto font=CreateFontW(-19,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-    for(auto control:{session.text,session.apply,session.inspect,session.next,session.finish}) SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+    GuideFrame frame(L"LGHubLiteAcceptance", L"LG Hub Lite — 阶段二完整验收", procedure, &session,
+                     {L"应用本项", L"读取/确认结果", L"恢复后下一项", L"恢复并结束"});
+    session.frame = &frame;
+    auto window = frame.window;
+    session.text = frame.text;
+    session.apply = frame.buttons[0]; session.inspect = frame.buttons[1];
+    session.next = frame.buttons[2]; session.finish = frame.buttons[3];
     // 仅向本前台测试窗口注册输入；不设置 INPUTSINK，不安装全局钩子，也不保存键盘文本。
     std::array<RAWINPUTDEVICE,5> devices{{{1,2,0,window},{1,6,0,window},{0x0c,1,0,window},{0xff00,1,0,window},{0xff00,2,0,window}}};
     require(RegisterRawInputDevices(devices.data(),static_cast<UINT>(devices.size()),sizeof(RAWINPUTDEVICE))!=FALSE,"Cannot register foreground raw input");
     ShowWindow(window,SW_SHOW); SetForegroundWindow(window); session.show(); session.initialize();
     MSG message{};
     while(GetMessageW(&message,nullptr,0,0)>0) {
-        if(!IsDialogMessageW(window,&message)) { TranslateMessage(&message); DispatchMessageW(&message); }
+        frame.dispatch(message);
     }
     if(session.worker.joinable()) session.worker.join();
-    DeleteObject(font); UnregisterClassW(klass.lpszClassName,instance);
     return session.pass_count==session.total() && !session.dirty ? 0:1;
 }
 }

@@ -33,9 +33,6 @@ $script:ConflictingProcessNames = @(
     'lcore'
 )
 
-# 与 src/config.cpp 与 src/windows_hid.cpp 中的 G502/接收器 PID 表保持一致。
-$script:WirelessG502Pids = @('c08d', 'c098', 'c095', 'c09e')
-$script:WiredOnlyG502Pids = @('c07d', 'c332', 'c08b', 'c099')
 $script:KnownReceiverPids = @('c539', 'c53a', 'c53d', 'c53f', 'c541', 'c545', 'c547', 'c54d')
 
 $script:ActionCatalog = @(
@@ -248,8 +245,10 @@ function ConvertFrom-BindingDescription([string]$Desc) {
 
 function Parse-InspectOutput([string[]]$Lines) {
     $deviceName = ''
+    $knownModel = ''
     $connection = ''
     $knownFormat = $false
+    $captureLinks = ''
     $readOnlyReason = ''
     $mode = 0
     $activeSector = 0
@@ -262,6 +261,10 @@ function Parse-InspectOutput([string[]]$Lines) {
     foreach ($line in $Lines) {
         if ($line -match '^Device:\s*(.+)$') {
             $deviceName = $matches[1].Trim()
+        } elseif ($line -match '^Known model:\s*(.+)$') {
+            $knownModel = $matches[1].Trim()
+        } elseif ($line -match '^Capture links: (receiver-only|wired-only|wired-and-receiver)$') {
+            $captureLinks = $matches[1]
         } elseif ($line -match '^Connection:\s*(.+)$') {
             $connection = $matches[1].Trim()
         } elseif ($line -match '^DPI capabilities:.*\bcurrent=(\d+)') {
@@ -304,7 +307,9 @@ function Parse-InspectOutput([string[]]$Lines) {
     }
 
     return [pscustomobject]@{
+        CaptureLinks   = $captureLinks
         DeviceName     = $deviceName
+        KnownModel     = $knownModel
         Connection     = $connection
         KnownFormat    = $knownFormat
         ReadOnlyReason = $readOnlyReason
@@ -324,73 +329,24 @@ function Read-CapturedMouse([string]$Cli, [string]$Path) {
     return Parse-InspectOutput $result.Lines
 }
 
-function Get-MouseSupportKind([string]$UsbPid, [string]$DeviceName) {
-    $pidLower = $UsbPid.ToLowerInvariant()
-    if ($script:WirelessG502Pids -contains $pidLower) {
-        return [pscustomobject]@{ IsG502 = $true; ExpectWireless = $true }
-    }
-    if ($script:WiredOnlyG502Pids -contains $pidLower) {
-        return [pscustomobject]@{ IsG502 = $true; ExpectWireless = $false }
-    }
-    if ($DeviceName -match '^G502\b') {
-        $isWireless = ($DeviceName -match 'LIGHTSPEED|PLUS')
-        return [pscustomobject]@{ IsG502 = $true; ExpectWireless = $isWireless }
-    }
-    return [pscustomobject]@{ IsG502 = $false; ExpectWireless = $null }
-}
-
-function Parse-SelectionTokens([string]$InputText, [int]$Min, [int]$Max, [bool]$RejectZero = $false) {
-    $trimmed = $InputText.Trim()
-    if ([string]::IsNullOrEmpty($trimmed)) { return @() }
-    $tokens = $trimmed -split '[\s,，;；]+' | Where-Object { $_ -ne '' }
-    $selected = New-Object 'System.Collections.Generic.SortedSet[int]'
-    foreach ($token in $tokens) {
-        if ($token -match '^(\d+)-(\d+)$') {
-            $start = [int]$matches[1]
-            $end = [int]$matches[2]
-            if ($start -gt $end) { throw "区间格式有误：$token" }
-            for ($n = $start; $n -le $end; $n++) {
-                if ($RejectZero -and $n -eq 0) { throw '槽位 0 是原左键，受保护不能修改，请从 1 开始选择。' }
-                if ($n -lt $Min -or $n -gt $Max) { throw "编号 $n 超出有效范围（$Min–$Max）。" }
-                [void]$selected.Add($n)
-            }
-        } elseif ($token -match '^\d+$') {
-            $n = [int]$token
-            if ($RejectZero -and $n -eq 0) { throw '槽位 0 是原左键，受保护不能修改，请从 1 开始选择。' }
-            if ($n -lt $Min -or $n -gt $Max) { throw "编号 $n 超出有效范围（$Min–$Max）。" }
-            [void]$selected.Add($n)
-        } else {
-            throw "无法识别的输入：$token（请填写数字或如 1-5 的范围）"
-        }
-    }
-    return @($selected)
-}
-
-function Find-WiredMouse([string]$Cli) {
-    $candidates = @(Get-HidCandidates -Cli $Cli)
-    if ($candidates.Count -eq 0) {
-        return $null
-    }
-    # 优先探测非接收器接口，且优先探测已知有线 G502 PID，缩短等待时间。
-    $ordered = $candidates | Sort-Object @{
-        Expression = {
-            if ($script:WirelessG502Pids -contains $_.Pid -or $script:WiredOnlyG502Pids -contains $_.Pid) { 0 }
-            elseif ($script:KnownReceiverPids -contains $_.Pid) { 2 }
-            else { 1 }
-        }
-    }, Index
-
+<# 有数据线的鼠标从 USB 开始；仅接收器型号从实际配对槽位开始，型号由 CLI 读取。 #>
+function Find-FirstMouse([string]$Cli) {
     $matchesFound = @()
-    foreach ($c in $ordered) {
-        $probe = Invoke-Cli -Cli $Cli -CliArgs @('diagnose', "$($c.Index)", '255')
-        if ($probe.ExitCode -ne 0) { continue }
-        $info = Parse-InspectOutput $probe.Lines
-        if ($info.Connection -eq 'USB wired' -and -not [string]::IsNullOrEmpty($info.DeviceName)) {
+    foreach ($c in @(Get-HidCandidates -Cli $Cli)) {
+        $receiver = $script:KnownReceiverPids -contains $c.Pid
+        $slots = if ($receiver) { 1..6 } else { 255 }
+        foreach ($slot in $slots) {
+            $probe = Invoke-Cli -Cli $Cli -CliArgs @('diagnose', "$($c.Index)", "$slot")
+            if ($probe.ExitCode -ne 0) { continue }
+            $info = Parse-InspectOutput $probe.Lines
+            if (-not $info.DeviceName) { continue }
+            if ($receiver -and ($info.CaptureLinks -ne 'receiver-only' -or $info.Connection -ne 'LIGHTSPEED receiver')) { continue }
+            if (-not $receiver -and $info.Connection -ne 'USB wired') { continue }
             $matchesFound += [pscustomobject]@{
-                Collection  = $c.Index
-                DeviceIndex = 255
-                Pid         = $c.Pid
-                Info        = $info
+                Collection = $c.Index
+                DeviceIndex = $slot
+                Pid = $c.Pid
+                Info = $info
             }
         }
     }
@@ -398,10 +354,10 @@ function Find-WiredMouse([string]$Cli) {
     if ($matchesFound.Count -eq 0) { return $null }
     if ($matchesFound.Count -eq 1) { return $matchesFound[0] }
 
-    Write-Info '检测到多个 USB 有线罗技鼠标，请选择要验证的一只：'
+    Write-Info '检测到多个罗技鼠标端点，请选择要验证的一只：'
     for ($i = 0; $i -lt $matchesFound.Count; $i++) {
         $m = $matchesFound[$i]
-        Write-Info ("  [{0}] {1}（集合 {2}，PID=0x{3}）" -f ($i + 1), $m.Info.DeviceName, $m.Collection, $m.Pid)
+        Write-Info ("  [{0}] {1}（集合 {2}，PID=0x{3}，索引 {4}）" -f ($i + 1), $m.Info.DeviceName, $m.Collection, $m.Pid, $m.DeviceIndex)
     }
     while ($true) {
         $pick = (Read-Host "  请输入编号 [1-$($matchesFound.Count)]").Trim()
@@ -425,7 +381,7 @@ function Save-MatchingCapture([string]$Cli, [bool]$ExpectWireless, [string]$Wire
     $candidates = @(Get-HidCandidates -Cli $Cli)
     if ($ExpectWireless) {
         $slots = 1..6
-        $endpoints = $candidates | Where-Object { $_.Pid -ne $WiredPid } | Sort-Object @{
+        $endpoints = $candidates | Where-Object { ($script:KnownReceiverPids -contains $_.Pid) -or $_.Pid -ne $WiredPid } | Sort-Object @{
             Expression = { if ($script:KnownReceiverPids -contains $_.Pid) { 0 } else { 1 } }
         }, Index
     } else {
@@ -462,7 +418,7 @@ function Save-MatchingCapture([string]$Cli, [bool]$ExpectWireless, [string]$Wire
     if ($lastMismatch) {
         Write-Warn '已读到鼠标，但身份或板载数据与第一份快照不匹配。请确认连接了同一只鼠标，且板载配置没有改变。'
         Write-Info $lastMismatch
-    } elseif ($ExpectWireless -and ($candidates | Where-Object { $_.Pid -eq $WiredPid })) {
+    } elseif ($ExpectWireless -and ($script:KnownReceiverPids -notcontains $WiredPid) -and ($candidates | Where-Object { $_.Pid -eq $WiredPid })) {
         Write-Warn '仍检测到同型号的 USB 有线接口。请确认目标鼠标已拔下数据线，插入接收器并晃动鼠标。'
     } else {
         Write-Warn '未读到目标鼠标。请检查连接，使用无线接收器时先移动鼠标唤醒。'
@@ -497,155 +453,41 @@ function Show-MouseSummary($Info) {
         $dpiDisplay = ($p.DpiValues | ForEach-Object { if ($_ -eq 0) { '禁用' } else { "$_" } }) -join ' / '
         Write-Info "配置 $($p.Sector) 的 DPI 档位：$dpiDisplay（默认第 $($p.DefaultIndex + 1) 档）"
         $buttons = @($p.Buttons)
-        Write-Info "配置 $($p.Sector) 的按键槽位（共 $($buttons.Count) 个）："
+        Write-Info "配置 $($p.Sector) 当前读出的按键（共 $($buttons.Count) 个）："
         foreach ($b in $buttons) {
-            $note = if ($b.Slot -eq 0) { '（原左键受保护）' } else { '' }
+            $note = if ($b.Slot -eq 0) { '（受保护，不可修改）' } else { '' }
             Write-Info ("    槽位 {0,2}: {1}{2}" -f $b.Slot, $b.Label, $note)
         }
     }
 }
 
-<# 只登记用户在当前板载配置下明确核实的项目；快照相符只完成了设备与存储校验。 #>
-function Invoke-Step3Validation([string]$Cli, $Info, $SecondDevice, [string]$EvidenceDir) {
-    Write-Section '第 3 步 / 共 4 步：核对鼠标设置并生成 validation.txt'
+<# 展示读取结果供用户核对为目标鼠标后，自动解锁可写键位与原生映射动作。 #>
+function Invoke-Step3Validation($Info, [string]$EvidenceDir) {
+    Write-Section '第 3 步 / 共 4 步：确认鼠标并生成 validation.txt'
     Show-MouseSummary $Info
     Write-Host ''
-    if (-not (Read-YesNo '上方型号、配置和 DPI 档位与你要验证的鼠标相符吗？' $true)) {
-        throw [System.OperationCanceledException]::new("已保留快照：$EvidenceDir。请确认目标鼠标后重新运行。")
-    }
+
     $primaryProfile = Get-PrimaryProfile $Info
     if ($null -eq $primaryProfile -or $primaryProfile.Buttons.Count -eq 0) {
         throw "快照缺少可核对的板载按键表。已保留快照：$EvidenceDir"
     }
-    Write-Info '请核对板载布局：对照这只鼠标已知的板载配置，逐项检查上表的 DPI 档位、默认档和普通层按键绑定。'
-    Write-Info '在相同的板载配置下，按实体键核对实际功能，例如在浏览器有历史记录时按后退键，再到表中找对应的绑定。'
-    Write-Info '若当前处于主机模式，请使用此前在同一板载配置下实测的结果。重复绑定或未知绑定需要独立的实体键与槽位对应记录。'
-    Write-Info '资料不足时直接回车，快照会保留。完成本机布局核对后再运行向导。'
-    if (-not (Read-YesNo '已实际核对这只鼠标的板载布局与实体按键对应关系吗？输入 Y 确认')) {
+
+    Write-Info '请确认上方型号和设置符合你要配置的这只鼠标。'
+    Write-Info '确认后将自动解锁全部可改按键与功能（0 号左键受保护不可改）；直接回车退出并保留两份快照。'
+    if (-not (Read-YesNo '确认以上是你要配置的鼠标并生成验证文件吗？输入 Y 确认')) {
         throw [System.OperationCanceledException]::new("已保留两份快照：$EvidenceDir。尚未生成 validation.txt。")
     }
 
     $lines = New-Object 'System.Collections.Generic.List[string]'
     $lines.Add('layout-confirmed')
 
-    Write-Host ''
-    Write-Info '接下来你需要做什么？'
-    Write-Info '  [1] 我只改 DPI、回报率或切换/备份配置（最快，直接完成）'
-    Write-Info '  [2] 我也要修改鼠标按键映射（带你核对按键槽位与动作）'
-
-    $wantButtons = $false
-    while ($true) {
-        $choice = (Read-Host '  请选择 [1/2，默认 1]').Trim()
-        if ([string]::IsNullOrEmpty($choice) -or $choice -eq '1') {
-            $wantButtons = $false
-            break
-        }
-        if ($choice -eq '2') {
-            $wantButtons = $true
-            break
-        }
-        Write-Warn '请输入 1 或 2。'
+    $modifiableButtons = @($primaryProfile.Buttons | Where-Object { $_.Slot -ge 1 } | Sort-Object Slot)
+    foreach ($b in $modifiableButtons) {
+        $lines.Add("button $($b.Slot)")
     }
-
-    if ($wantButtons) {
-        $maxSlot = ($primaryProfile.Buttons | Measure-Object -Property Slot -Maximum).Maximum
-
-        Write-Host ''
-        Write-Info '提示：请在鼠标上按一按你想改的按键，对照上面的「槽位 -> 功能」确认对应的槽位号。'
-        if (Read-YesNo '需要运行交互式逐键检测工具（verify-buttons）辅助查看按键信号吗？' $false) {
-            $logIndex = 1
-            $buttonLog = Join-Path $EvidenceDir 'buttons.txt'
-            while (Test-Path -LiteralPath $buttonLog) {
-                $logIndex++
-                $buttonLog = Join-Path $EvidenceDir "buttons-$logIndex.txt"
-            }
-            Write-Info '即将启动逐键检测（只读，按提示按下再松开，输入 1 可跳过某键，输入 2 可随时结束）：'
-            # 子进程继承控制台，避免上层捕获函数返回值时连同无换行的按键提示一起截走。
-            $arguments = @('verify-buttons', $SecondDevice.Collection, $SecondDevice.DeviceIndex, ('"{0}"' -f $buttonLog))
-            $process = Start-Process -FilePath $Cli -ArgumentList $arguments -NoNewWindow -PassThru -Wait -ErrorAction Stop
-            if ((Test-Path -LiteralPath $buttonLog) -and
-                (Get-Content -LiteralPath $buttonLog -Tail 1) -match '^END observed=') {
-                Write-Ok "按键观测日志已保存到：$buttonLog"
-            } else {
-                Write-Warn "逐键检测未正常完成（退出码 $($process.ExitCode)）。请跳过尚未独立核对的槽位。"
-            }
-        }
-
-        Write-Host ''
-        Write-Info "请输入你已核对确认的槽位编号（范围 1–$maxSlot，槽位 0 原左键不可选）。"
-        Write-Info '逐键检测的「原始位索引」只表示按下信号。这里填写上方配置表的「槽位」列。'
-        Write-Info '例如，实测侧键执行后退，且表中只有槽位 3 对应后退，才填 3。多处绑定相同或无法对应时跳过该键。'
-        Write-Info '多个已核对槽位可用空格分隔，直接回车跳过按键解锁。'
-        $verifiedSlots = @()
-        while ($true) {
-            $rawSlots = Read-Host '  已核对的槽位号'
-            try {
-                $parsedSlots = @(Parse-SelectionTokens -InputText $rawSlots -Min 1 -Max $maxSlot -RejectZero $true)
-                if ($parsedSlots.Count -eq 0) {
-                    $verifiedSlots = @()
-                    break
-                }
-                Write-Info ('  已选槽位：' + ($parsedSlots -join ', '))
-                if (Read-YesNo '确认已在实机核对过这些槽位与实体按键的对应关系吗？' $false) {
-                    $verifiedSlots = $parsedSlots
-                    break
-                }
-            } catch {
-                Write-Warn "$($_.Exception.Message)"
-            }
-        }
-
-        foreach ($slot in $verifiedSlots) {
-            $lines.Add("button $slot")
-        }
-
-        if ($verifiedSlots.Count -gt 0) {
-            Write-Host ''
-            if (Read-YesNo '是否需要把按键改成「键盘单键或快捷键组合」（如 Ctrl+C、Alt+Tab）？' $false) {
-                if (Read-YesNo '已用这只鼠标实际测试过键盘单键和组合键的按下、松开及修饰键吗？' $false) {
-                    $lines.Add('native-keyboard-confirmed')
-                }
-            }
-
-            $existingTokens = @()
-            if ($null -ne $primaryProfile) {
-                $existingTokens = @(@($primaryProfile.Buttons) | Where-Object { $null -ne $_.Token } | Select-Object -ExpandProperty Token -Unique)
-            }
-
-            Write-Host ''
-            Write-Info '可选的鼠标/媒体/设备原生动作列表（仅选择你已核对可用的动作）：'
-            foreach ($item in $script:ActionCatalog) {
-                $tag = if ($existingTokens -contains $item.Token) { ' [当前鼠标已有]' } else { '' }
-                Write-Info ("  [{0,2}] {1} · {2}{3}" -f $item.Id, $item.Category, $item.Name, $tag)
-            }
-            Write-Info '输入动作编号（如 1-5 15 16），输入 A 选择全部，或直接回车跳过：'
-
-            while ($true) {
-                $rawActions = (Read-Host '  要解锁的动作编号').Trim()
-                if ([string]::IsNullOrEmpty($rawActions)) { break }
-                $pickedIds = @()
-                try {
-                    if ($rawActions -match '^(a|all)$') {
-                        if (Read-YesNo '确认已在此鼠标上核对过以上全部原生动作吗？' $false) {
-                            $pickedIds = @($script:ActionCatalog | Select-Object -ExpandProperty Id)
-                        } else {
-                            continue
-                        }
-                    } else {
-                        $pickedIds = @(Parse-SelectionTokens -InputText $rawActions -Min 1 -Max $script:ActionCatalog.Count)
-                    }
-                    foreach ($id in $pickedIds) {
-                        $entry = $script:ActionCatalog | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-                        if ($null -ne $entry) {
-                            $lines.Add("action $($entry.Token)")
-                        }
-                    }
-                    break
-                } catch {
-                    Write-Warn "$($_.Exception.Message)"
-                }
-            }
-        }
+    $lines.Add('native-keyboard-confirmed')
+    foreach ($entry in $script:ActionCatalog) {
+        $lines.Add("action $($entry.Token)")
     }
 
     $validationPath = Join-Path $EvidenceDir 'validation.txt'
@@ -658,8 +500,22 @@ function Invoke-Step3Validation([string]$Cli, $Info, $SecondDevice, [string]$Evi
     } finally {
         if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -ErrorAction Stop }
     }
-    Write-Ok "已生成 $validationPath（共 $($lines.Count) 条记录）"
+    Write-Ok "已生成 $validationPath（已自动解锁 $($modifiableButtons.Count) 个可改按键及全部映射动作，0 号左键保持受保护）"
     return $validationPath
+}
+
+function Save-ContributionReport([string]$Cli, [string]$SnapPath, [string]$EvidenceDir, [string]$ButtonsLog = '') {
+    $reportPath = Join-Path $EvidenceDir 'contribution-report.md'
+    $args = @('report', $SnapPath, $reportPath)
+    if (-not [string]::IsNullOrWhiteSpace($ButtonsLog) -and (Test-Path -LiteralPath $ButtonsLog -PathType Leaf)) {
+        $args += $ButtonsLog
+    }
+    $res = Invoke-Cli -Cli $Cli -CliArgs $args
+    if ($res.ExitCode -ne 0) {
+        Write-Warn "未生成脱敏贡献报告：$($res.Text)"
+        return ''
+    }
+    return $reportPath
 }
 
 function New-EvidenceDirectory([string]$BaseDir = '') {
@@ -679,9 +535,9 @@ function Invoke-ValidationWizard {
     $cli = $tools.Cli
 
     Write-Section 'LG Hub Lite 验证文件夹准备向导'
-    Write-Info '本向导会带你完成首次写入前的 3 个文件准备，全程只读鼠标，不修改配置：'
-    Write-Info '  1) wired.lghsnap（USB 数据线连接快照）'
-    Write-Info '  2) wireless.lghsnap 或 wired-repeat.lghsnap（重连后的第 2 份快照）'
+    Write-Info '本向导会带你完成首次保存前的 3 个文件准备，全程不会修改鼠标当前的板载配置：'
+    Write-Info '  1) wired.lghsnap 或 wireless.lghsnap（首次连接快照）'
+    Write-Info '  2) 另一连接或同种连接重连后的第 2 份快照'
     Write-Info '  3) validation.txt（你确认的核对记录）'
     Write-Info ''
     Write-Info '注：快照中含有设备标识，仅保存在你的电脑本地，请勿公开上传。'
@@ -698,25 +554,24 @@ function Invoke-ValidationWizard {
     :MainFlow while ($true) {
         if ($evidenceDir) { Write-Info "上一轮快照已保留：$evidenceDir" }
         $evidenceDir = New-EvidenceDirectory -BaseDir $EvidenceBase
-        $wiredPath = Join-Path $evidenceDir 'wired.lghsnap'
 
         # --- 第 1 步：USB 数据线直连 ---
-        Write-Section '第 1 步 / 共 4 步：用 USB 数据线读取第 1 份快照'
-        Write-Info '请用 USB 数据线把鼠标直接连到电脑。'
-        Write-Info '如果是无线鼠标，建议先拔掉无线接收器，避免误识别。'
-        Wait-Enter '接好数据线后，按回车键开始自动检测'
+        Write-Section '第 1 步 / 共 4 步：读取第 1 份快照'
+        Write-Info '有数据线的鼠标请用 USB 直连；G304/G305 和 G604 请插接收器并唤醒鼠标。'
+        Write-Info '双连接型号从数据线开始采集。'
+        Wait-Enter '接好鼠标后，按回车键开始自动检测'
         Wait-NoConflictingTools
 
         while ($true) {
-            Write-Info '正在查找 USB 有线鼠标并读取信息……'
-            $wiredResult = Find-WiredMouse -Cli $cli
+            Write-Info '正在查找鼠标并读取信息……'
+            $wiredResult = Find-FirstMouse -Cli $cli
             if ($null -ne $wiredResult) {
                 $wiredInfo = $wiredResult.Info
                 Write-Ok "已识别鼠标：$($wiredInfo.DeviceName)（集合序号 $($wiredResult.Collection)）"
                 break
             }
-            Write-Warn '没有找到可用的 USB 直连鼠标。请检查：'
-            Write-Info '  1. 鼠标是否已用 USB 数据线直接插在电脑上（不要只插无线接收器）'
+            Write-Warn '没有找到可采集的鼠标。请检查：'
+            Write-Info '  1. 有数据线的鼠标是否已直连，或仅接收器型号是否已唤醒'
             Write-Info '  2. G HUB / Onboard Memory Manager 是否已完全退出'
             $retry = (Read-Host '  检查好后按回车重试（输入 Q 退出）').Trim()
             if ($retry -match '^(q|quit)$') {
@@ -727,32 +582,46 @@ function Invoke-ValidationWizard {
 
         if (-not $wiredInfo.KnownFormat) {
             Write-Warn "检测到该鼠标当前仅支持只读诊断（$($wiredInfo.ReadOnlyReason)）。"
-            Write-Info '保存只读诊断快照仍可帮助开发者排查或后续适配；图形界面目前只支持已适配的 G502 系列写入。'
-            if (-not (Read-YesNo '是否保存一份 USB 诊断快照并结束向导？' $false)) {
+            Write-Info '保存只读诊断快照仍可帮助开发者排查或后续适配；图形界面按实际设备能力和本机验证记录开放写入。'
+            if (-not (Read-YesNo '是否保存一份诊断快照并结束向导？' $false)) {
                 throw [System.OperationCanceledException]::new('已结束向导。')
             }
         }
 
-        $capture1 = Invoke-Cli -Cli $cli -CliArgs @('diagnose', "$($wiredResult.Collection)", '255', $wiredPath)
+        $receiverOnly = $wiredResult.DeviceIndex -ne 255
+        $firstName = if ($receiverOnly) { 'wireless.lghsnap' } else { 'wired.lghsnap' }
+        $wiredPath = Join-Path $evidenceDir $firstName
+        $capture1 = Invoke-Cli -Cli $cli -CliArgs @('diagnose', "$($wiredResult.Collection)", "$($wiredResult.DeviceIndex)", $wiredPath)
         if ($capture1.ExitCode -ne 0) {
             throw "读取第 1 份快照失败：$($capture1.Text)"
         }
         $wiredInfo = Read-CapturedMouse -Cli $cli -Path $wiredPath
-        Write-Ok '第 1 份快照 wired.lghsnap 已保存。'
+        Write-Ok "第 1 份快照 $firstName 已保存。"
 
-        $support = Get-MouseSupportKind -UsbPid $wiredResult.Pid -DeviceName $wiredInfo.DeviceName
-        if (-not $wiredInfo.KnownFormat -or -not $support.IsG502) {
+        if (-not $wiredInfo.KnownFormat -or -not $wiredInfo.CaptureLinks) {
             Write-Section '只读诊断完成'
-            Write-Ok "已保存 USB 诊断快照：$wiredPath"
-            Write-Info '此型号或板载格式仅支持诊断。该快照可用于本机排查，写入验证流程到此结束。'
+            Write-Ok "已保存诊断快照：$wiredPath"
+            $reportPath = Save-ContributionReport -Cli $cli -SnapPath $wiredPath -EvidenceDir $evidenceDir
+            if ($reportPath) {
+                Write-Ok "已自动生成脱敏贡献报告：$reportPath"
+                Write-Info '提交适配需求或 Issue 时请只上传上面的脱敏报告（已去除 unit_id），不要公开上传 .lghsnap 快照原文件。'
+            } else {
+                Write-Info '此型号或板载格式仅支持诊断。该快照可用于本机排查，写入验证流程到此结束。'
+            }
             Wait-Enter '按回车键退出'
             return 0
         }
-        $expectWireless = $support.ExpectWireless
+        $isUnlisted = $wiredInfo.KnownModel -eq 'Unlisted'
+        if ($isUnlisted) {
+            Write-Warn '该型号尚未收录实体键名，但板载格式兼容，将按通用兼容模式完成验证。'
+        }
+        $expectWireless = $wiredInfo.CaptureLinks -ne 'wired-only'
 
         Write-Section '第 2 步 / 共 4 步：重新连接并比对第 2 份快照'
         Write-Warn '注意：重新连接期间请不要切换鼠标 DPI 或板载配置！'
-        if ($expectWireless) {
+        if ($receiverOnly) {
+            Write-Info '请拔下并重新插入接收器，移动鼠标唤醒后再继续。'
+        } elseif ($expectWireless) {
             Write-Info '请拔下鼠标上的 USB 数据线，插上 LIGHTSPEED 无线接收器，'
             Write-Info '打开鼠标电源并晃动几下唤醒鼠标。'
         } else {
@@ -761,7 +630,7 @@ function Invoke-ValidationWizard {
         Wait-Enter '完成后，按回车键自动识别并采集第 2 份快照'
         Wait-NoConflictingTools
 
-        $secondFileName = if ($expectWireless) { 'wireless.lghsnap' } else { 'wired-repeat.lghsnap' }
+        $secondFileName = if ($receiverOnly) { 'wireless-repeat.lghsnap' } elseif ($expectWireless) { 'wireless.lghsnap' } else { 'wired-repeat.lghsnap' }
         $secondPath = Join-Path $evidenceDir $secondFileName
 
         while ($true) {
@@ -783,7 +652,25 @@ function Invoke-ValidationWizard {
     # --- 第 3 步：生成 validation.txt ---
     # 板载字节一致时，重连后的生效配置仍可能不同。按实际连接的配置核对实体键。
     $currentInfo = Read-CapturedMouse -Cli $cli -Path $secondPath
-    $null = Invoke-Step3Validation -Cli $cli -Info $currentInfo -SecondDevice $secondDevice -EvidenceDir $evidenceDir
+    $null = Invoke-Step3Validation -Info $currentInfo -EvidenceDir $evidenceDir
+    $reportPath = ''
+    if ($isUnlisted -or $currentInfo.KnownModel -eq 'Unlisted') {
+        $buttonsLog = Join-Path $evidenceDir 'buttons.txt'
+        if (Read-YesNo '是否顺便打开逐键窗口记录实体按键，生成更完整的适配贡献报告？（仅自己用可直接回车跳过）' $false) {
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & $cli 'verify-buttons-gui' "$($secondDevice.Collection)" "$($secondDevice.DeviceIndex)" $buttonsLog
+                $probeExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $previousPreference
+            }
+            if ($probeExit -gt 1) {
+                Write-Warn "逐键窗口未完整记录（退出码 $probeExit），将仍导出设备基础贡献报告。"
+            }
+        }
+        $reportPath = Save-ContributionReport -Cli $cli -SnapPath $secondPath -EvidenceDir $evidenceDir -ButtonsLog $buttonsLog
+    }
 
     # --- 第 4 步：完成提示与复制到剪贴板 ---
     Write-Section '第 4 步 / 共 4 步：在 LG Hub Lite 中选择此文件夹'
@@ -795,10 +682,13 @@ function Invoke-ValidationWizard {
         $copied = $false
     }
 
-    Write-Ok '3 个验证文件已全部准备好！文件夹路径：'
+    Write-Ok '验证文件已全部准备好！文件夹路径：'
     Write-Host "  $evidenceDir" -ForegroundColor White
     if ($copied) {
         Write-Ok '路径已自动复制到剪贴板！'
+    }
+    if ($reportPath) {
+        Write-Info "已附带脱敏贡献报告：$reportPath（如愿协助收录此型号，可将该报告反馈到项目 Issue，勿传 .lghsnap 原文件）。"
     }
     Write-Host ''
     Write-Info '接下来只需最后 3 下点击：'
