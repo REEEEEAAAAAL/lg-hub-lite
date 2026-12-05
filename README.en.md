@@ -76,7 +76,7 @@ LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming 
 | G604 LIGHTSPEED | LIGHTSPEED receiver | Pending |
 | G102 LIGHTSYNC, G203 LIGHTSYNC (`c092`) | USB cable | Pending |
 
-The G304 and G305 share a device ID. Only the G304 has completed hardware verification for this project. G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSPEED testing covered DPI, native button bindings, four polling rates, persistence after power cycling and restoration from backup. [G502 X LIGHTSPEED hardware results (Chinese)](docs/testing.md#g502-x-lightspeed-实机结果) · [G304 hardware results (Chinese)](docs/testing.md#g304-lightspeed-实机结果)
+The G304 and G305 share a device ID. Only the G304 has completed hardware verification for this project. G502 HERO includes SE and K/DA editions that share its device ID. G502 X LIGHTSPEED testing covered DPI, native button bindings, four polling rates, persistence after power cycling and restoration from backup. [G502 X LIGHTSPEED hardware results](docs/testing_en.md#g502-x-lightspeed-hardware-results) · [G304 hardware results](docs/testing_en.md#g304-lightspeed-hardware-results)
 
 An OpenMouse contributor verified DPI writes and readback on a first-generation PRO X SUPERLIGHT over its receiver, including 1600 DPI after a power cycle. OpenMouse also verified DPI, polling rate and profile name writes, readback and restoration on a G102. This project uses the public profile data in offline regression tests. [PRO X SUPERLIGHT owner's report](https://github.com/OpenMouse-Project/mouse-protocol/issues/159) · [G102 upstream record](https://github.com/OpenMouse-Project/mouse-protocol/blob/088b7dd644663602c53ca92027bb995fb3e65d79/src/drivers/logitech/onboard-profiles.ts#L274-L276)
 
@@ -102,7 +102,7 @@ An OpenMouse contributor verified DPI writes and readback on a first-generation 
 
 ## Getting started
 
-Download and extract the `lg-hub-lite-*-win64.zip` portable package under Assets on the [latest GitHub release page](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `prepare-validation.bat`, `scripts/prepare-validation.ps1`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `docs/testing.md`, and the MinGW-w64 runtime notices under `licenses/`. To verify the download, replace `<ZIP file path>` in `Get-FileHash -LiteralPath '<ZIP file path>' -Algorithm SHA256` with the path to the downloaded ZIP, run it in PowerShell, and compare the result with the SHA-256 shown next to the ZIP under Assets on the same page.
+Download and extract the `lg-hub-lite-*-win64.zip` portable package under Assets on the [latest GitHub release page](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest). The ZIP contains `LG Hub Lite.exe`, `lghub-lite-cli.exe`, `prepare-validation.bat`, `scripts/prepare-validation.ps1`, `README.md`, `README.en.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, the Chinese and English testing guides, and the MinGW-w64 runtime notices under `licenses/`. To verify the download, replace `<ZIP file path>` in `Get-FileHash -LiteralPath '<ZIP file path>' -Algorithm SHA256` with the path to the downloaded ZIP, run it in PowerShell, and compare the result with the SHA-256 shown next to the ZIP under Assets on the same page.
 
 1. **Connect and read.** Plug in the USB cable or receiver and run `LG Hub Lite.exe` from the portable folder. On first launch, open the gear in the upper right (**应用设置**) and choose **English** under **语言**. Return to the editor and select your mouse under **Device connection**. If a wireless mouse is asleep, wake it and select **Reload**. You can stop here for read-only inspection.
 2. **Enable saving (once per mouse).** If **App settings** in the upper right already shows **Loaded and matches the current mouse.**, skip this step; otherwise double-click `prepare-validation.bat` in the portable folder and follow the [guided validation setup](#prepare-a-validation-folder-before-your-first-save).
@@ -129,7 +129,7 @@ How a mouse stores settings and numbers its buttons can vary by model and firmwa
 
 1. **Capture the first snapshot.** Quit G HUB, Onboard Memory Manager, and Logitech Gaming Software. Use the USB cable when available. Connect receiver-only mice through their receiver. Open the extracted folder containing `lghub-lite-cli.exe`, click the File Explorer address bar, type `powershell`, and press Enter.
 
-   Run the first command block in the [capture guide (Chinese)](docs/testing.md#采集并比对快照). When prompted for the collection index, enter the leading number on the mouse interface line where both `input` and `output` are at least `20`. `Stable capture saved` means the first snapshot is ready. **Keep this window open.**
+   Run the first command block in the [capture guide](docs/testing_en.md#capture-and-compare-snapshots). When prompted for the collection index, enter the leading number on the mouse interface line where both `input` and `output` are at least `20`. `Stable capture saved` means the first snapshot is ready. **Keep this window open.**
 
 2. **Reconnect, capture the second snapshot, and compare.** Keep the same mouse, firmware, and settings unchanged. Reconnect as shown below and run the guide’s second command block in the same window:
 
@@ -144,7 +144,7 @@ How a mouse stores settings and numbers its buttons can vary by model and firmwa
 3. **Verify settings and create `validation.txt`.** In the same window, run `notepad (Join-Path $evidenceDir 'validation.txt')`, add **only what you checked on the hardware** (one entry per line), and save:
 
    - **Only changing DPI, polling rate, or profiles/backups**: After checking the DPI stages and bindings in `inspect` against the known onboard profile and physical button actions, a single line `layout-confirmed` is enough.
-   - **Also remapping buttons**: Follow the [physical button and action checks (Chinese)](docs/testing.md#核对实体按键与原生动作) to match physical presses against `Protocol button slot <slot>` (`verify-buttons` only records press signals; confirm slot numbers against `inspect` or the GUI), then add each verified `button <slot>` plus `native-keyboard-confirmed` (for keyboard keys/shortcuts) or `action <kind> <value> <modifiers>`. Example:
+   - **Also remapping buttons**: Follow the [physical button and action checks](docs/testing_en.md#check-physical-buttons-and-native-actions) to match physical presses against `Protocol button slot <slot>` (`verify-buttons` only records press signals; confirm slot numbers against `inspect` or the GUI), then add each verified `button <slot>` plus `native-keyboard-confirmed` (for keyboard keys/shortcuts) or `action <kind> <value> <modifiers>`. Example:
 
    ```text
    layout-confirmed
@@ -163,7 +163,7 @@ Keep captures and backups on your computer. They contain your mouse’s device i
 
 - **When you select Save to mouse, the app makes a backup first.** It rereads the settings, checks for conflicting software or changes made outside the app, and backs up the full configuration to `%LOCALAPPDATA%\LGHubLite\backups`. It checks that it can read the backup before writing to the mouse.
 - **After writing, the app checks what the mouse stored.** It reads the settings back and compares them byte for byte. Once they match, it activates the profile and checks the actual DPI and polling rate.
-- **If the connection drops, select Reload first.** Do the same if you see a request to reload and verify the device state. The app waits for you to decide what to do next. To restore an earlier state, choose the target profile under **Profile to edit**, select **Restore backup**, pick an original backup from this mouse, and confirm. [Detailed save and restore steps (Chinese)](docs/testing.md#写入与恢复顺序)
+- **If the connection drops, select Reload first.** Do the same if you see a request to reload and verify the device state. The app waits for you to decide what to do next. To restore an earlier state, choose the target profile under **Profile to edit**, select **Restore backup**, pick an original backup from this mouse, and confirm. [Detailed save and restore steps](docs/testing_en.md#save-and-restore-steps)
 
 ## Build and test
 
@@ -176,9 +176,9 @@ cmake --build $buildDir --parallel 4
 ctest --test-dir $buildDir --output-on-failure
 ```
 
-The build directory contains both `LG Hub Lite.exe` and `lghub-lite-cli.exe` ([CLI usage and offline draft examples (Chinese)](docs/testing.md)). The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). To build a read-only version with device writes and DPI previews disabled, configure with `-DLGH_ENABLE_DEVICE_WRITES=OFF` (for example, in `build-readonly`).
+The build directory contains both `LG Hub Lite.exe` and `lghub-lite-cli.exe` ([CLI usage and offline draft examples](docs/testing_en.md#offline-drafts)). The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). To build a read-only version with device writes and DPI previews disabled, configure with `-DLGH_ENABLE_DEVICE_WRITES=OFF` (for example, in `build-readonly`).
 
-The following command installs `LG Hub Lite.exe`, `lghub-lite-cli.exe`, the guided validation wizard (`prepare-validation.bat` and `scripts/prepare-validation.ps1`), both READMEs, the [project license](LICENSE), the [third-party notices](THIRD_PARTY_NOTICES.md), and the [testing guide](docs/testing.md) into a portable folder. The portable READMEs load screenshots online from the matching release tag. MinGW builds also install runtime notices under `licenses/`.
+The following command installs `LG Hub Lite.exe`, `lghub-lite-cli.exe`, the guided validation wizard (`prepare-validation.bat` and `scripts/prepare-validation.ps1`), both READMEs, the [project license](LICENSE), the [third-party notices](THIRD_PARTY_NOTICES.md), and both testing guides, including the [English guide](docs/testing_en.md), into a portable folder. The portable READMEs load screenshots online from the matching release tag. MinGW builds also install runtime notices under `licenses/`.
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"
@@ -201,7 +201,7 @@ The executables are placed in `build-msvc/Release/`. To create the portable fold
 
 Issues and pull requests are welcome for hardware test results, documentation improvements and support for additional mouse models.
 
-- **Test a pending model.** Follow the [capture and validation instructions (Chinese)](docs/testing.md#只读诊断与本机验证) for read-only diagnostics, polling-rate checks and physical button verification. Include the model, connection, checks performed and results in your issue.
+- **Test a pending model.** Follow the [capture and validation instructions](docs/testing_en.md#read-only-diagnostics-and-local-validation) for read-only diagnostics, polling-rate checks and physical button verification. Include the model, connection, checks performed and results in your issue.
 - **Use or contribute unlisted Logitech models**: Any Logitech HID++ 2.0 mouse with `0x2201` + `0x8100` onboard formats 1–5 (255/256-byte sectors) can unlock editing and writes once `prepare-validation.bat` verifies link consistency (dual-mode models still require separate wired and wireless captures, while single-link models capture twice on their sole transport). The editor asks for confirmation when loading a validation folder for an unlisted mouse. Each session asks again the first time you save, restore or switch settings on that mouse. The button selector shows slot numbers when a physical layout is unavailable. The wizard also offers optional physical-button recording and automatically exports a redacted `contribution-report.md` via `lghub-lite-cli.exe report` with `unit_id` stripped (including read-only diagnostics on format 6/7 devices). Feel free to share `contribution-report.md` in issues or PRs; **never upload raw `.lghsnap` or `.lghbackup` files publicly**, as they contain your device `unit_id` and original settings.
 
 ## License and notices

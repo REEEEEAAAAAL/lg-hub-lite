@@ -100,7 +100,7 @@ OpenMouse 机主通过接收器验证了初代 PRO X SUPERLIGHT 的 DPI 写入�
 
 ## 开始使用
 
-在 [GitHub 最新发布页](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest)的 Assets 列表中，下载并解压 `lg-hub-lite-*-win64.zip` 便携包。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`prepare-validation.bat`、`scripts/prepare-validation.ps1`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md` 和 MinGW-w64 运行库许可目录 `licenses/`。校验时，在 PowerShell 中运行 `Get-FileHash -LiteralPath '<ZIP 文件路径>' -Algorithm SHA256`，将占位符替换为下载的 ZIP 文件路径，再与同页 Assets 列表中该文件旁的 SHA-256 核对。
+在 [GitHub 最新发布页](https://github.com/REEEEEAAAAAL/lg-hub-lite/releases/latest)的 Assets 列表中，下载并解压 `lg-hub-lite-*-win64.zip` 便携包。压缩包内含 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、`prepare-validation.bat`、`scripts/prepare-validation.ps1`、`README.md`、`README.en.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`docs/testing.md`、`docs/testing_en.md` 和 MinGW-w64 运行库许可目录 `licenses/`。校验时，在 PowerShell 中运行 `Get-FileHash -LiteralPath '<ZIP 文件路径>' -Algorithm SHA256`，将占位符替换为下载的 ZIP 文件路径，再与同页 Assets 列表中该文件旁的 SHA-256 核对。
 
 1. **连接并读取。** 接上 USB 数据线或插入接收器，运行便携目录中的 `LG Hub Lite.exe`，在「设备连接」中选择鼠标。无线鼠标休眠时，先移动唤醒再点「重新读取」。只查看设置到此即可。
 2. **首次启用写入（每只鼠标一次）。** 如果右上角「应用设置」已显示「已载入，适用于当前鼠标。」，可跳过；否则双击便携目录里的 `prepare-validation.bat` 按引导完成[验证文件夹准备](#首次保存前准备验证文件夹)。
@@ -176,7 +176,7 @@ ctest --test-dir $buildDir --output-on-failure
 
 构建目录中会生成 `LG Hub Lite.exe` 和命令行工具 `lghub-lite-cli.exe`（[CLI 用法与离线草稿示例](docs/testing.md)）。默认构建启用设备写入（`LGH_ENABLE_DEVICE_WRITES=ON`）。若需构建禁止设备写入与 DPI 试用的纯只读版本，可在配置阶段传入 `-DLGH_ENABLE_DEVICE_WRITES=OFF`（例如输出到 `build-readonly`）。
 
-执行以下命令将 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、一键验证脚本（`prepare-validation.bat`、`scripts/prepare-validation.ps1`）、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和[验证指南](docs/testing.md)整理到便携目录。便携版 README 从对应的发布标签在线加载截图。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。
+执行以下命令将 `LG Hub Lite.exe`、`lghub-lite-cli.exe`、一键验证脚本（`prepare-validation.bat`、`scripts/prepare-validation.ps1`）、中英文 README、[项目许可证](LICENSE)、[第三方声明](THIRD_PARTY_NOTICES.md)和中英文验证指南（[简体中文](docs/testing.md) · [English](docs/testing_en.md)）整理到便携目录。便携版 README 从对应的发布标签在线加载截图。MinGW 构建还会安装 `licenses/` 中的运行库许可文件。
 
 ```powershell
 cmake --install $buildDir --prefix "$buildDir/portable"
