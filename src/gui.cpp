@@ -289,8 +289,7 @@ std::optional<std::size_t> find_device(const std::vector<ConnectedDevice>& devic
     std::optional<std::size_t> alternative;
     for (std::size_t i = 0; i < devices.size(); ++i) {
         const auto& candidate = devices[i];
-        if (!same_device(prior.snapshot.identity, candidate.snapshot.identity) &&
-            prior.snapshot.identity != candidate.snapshot.identity) continue;
+        if (!same_device(prior.snapshot.identity, candidate.snapshot.identity)) continue;
         if (prior.snapshot.connection == candidate.snapshot.connection) return i;
         if (!alternative) alternative = i;
     }
@@ -672,7 +671,17 @@ void Window::select_dpi(unsigned index, std::uint16_t value, bool update_text) {
 }
 
 void Window::run_preview(DpiPreview target) {
-    const auto expected = live_preview ? live_preview->value : base->snapshot.current_dpi;
+    // 轮询期间只缓存最后一次输入，等会话结束再确认，避免弹窗处理消息时切换设备。
+    // 取消后保留本地草稿，直到重新读取才允许再次试用，避免每个输入事件都触发确认。
+    if (target.slot && !confirm_unlisted_write()) {
+        preview_blocked = true;
+        render();
+        return;
+    }
+    // 恢复断线时仍保留已确认的传感器值，用于识别外部调档。只有预览本身丢回复才没有可信的预期值。
+    std::optional<std::uint16_t> expected;
+    if (live_preview) expected = live_preview->value;
+    else if (!unverified_preview) expected = base->snapshot.current_dpi;
     preview_job = target;
     start([this, device = *base, expected, target] {
         return DpiReadback{backend.preview_dpi(device, expected, target.value, !target.slot)};
@@ -690,6 +699,7 @@ bool Window::stop_preview(std::function<void()> next) {
     // 定时核对与 DPI 恢复共用一个设备会话，先接收核对结果再决定是否仍需恢复旧 DPI。
     if (checking_profile) {
         after_preview = std::move(next);
+        render();
         return true;
     }
     if (!preview_job && !unverified_preview && (!live_preview || live_preview->value == base->snapshot.current_dpi)) {
@@ -699,6 +709,7 @@ bool Window::stop_preview(std::function<void()> next) {
     if (dpi_track && GetCapture() == dpi_track) ReleaseCapture();
     after_preview = std::move(next);
     if (!preview_job) run_preview({base->snapshot.current_dpi, {}});
+    else render();
     return true;
 }
 
@@ -720,13 +731,17 @@ void Window::accept_result() {
         if (const auto* failure = std::get_if<Failure>(&outcome)) {
             preview_blocked = true;
             queued_preview.reset();
-            if (!target->slot || (failure->code != Errc::conflict && failure->code != Errc::unsupported))
+            if (!target->slot) unverified_preview = true;
+            else if (failure->code != Errc::conflict && failure->code != Errc::unsupported) {
+                live_preview.reset();
                 unverified_preview = true;
-            if (!target->slot || !connection_stable || failure->code == Errc::conflict ||
-                failure->code == Errc::timeout || failure->code == Errc::disconnected) fresh = false;
+            }
+            if (!target->slot || !connection_stable || failure->code != Errc::unsupported) fresh = false;
             status_text((target->slot ? ui::previewFailed : ui::previewRestoreFailed) + failure_text(*failure), Tone::warning);
             // 恢复失败时保留基准和恢复责任，下一次重新读取或放弃草稿会再次尝试。
             if (!target->slot) {
+                // 排队的刷新和退出也会调用 stop_preview，不能由它们再次发起恢复。
+                refresh_pending = close_pending = false;
                 pending_tray_menu.reset();
                 pending_tray_from_left = false;
                 next = {};
@@ -744,7 +759,10 @@ void Window::accept_result() {
                 live_preview.reset();
                 unverified_preview = preview_blocked = false;
                 if (!actual || !connection_stable) fresh = false;
-                if (tone == Tone::preview_mismatch) status_text(L"");
+                if (!actual) {
+                    preview_changed_externally = true;
+                    status_text(ui::externalChange, Tone::warning);
+                } else if (tone == Tone::preview_mismatch) status_text(L"");
             }
         }
         outcome = std::monostate{};
@@ -773,6 +791,8 @@ void Window::accept_result() {
         conflicting = readback->scan.conflicting_tools;
         fresh = connection_stable;
         auto index = prior ? find_device(devices, *prior) : std::nullopt;
+        // 放弃草稿会立即重读。仅为同一设备保留跳过恢复的原因，优先报告断连、损坏等读取问题。
+        const bool kept_external = std::exchange(preview_changed_externally, false) && index;
         if (!keep && !index && !devices.empty()) index = 0;
         selected = index;
         const bool follow = prior && index && active_profile_changed(prior->snapshot, devices.at(*index).snapshot);
@@ -783,6 +803,7 @@ void Window::accept_result() {
         else if (keep && !matches_latest()) status_text(ui::draftStale, Tone::warning);
         else if (damaged) status_text(ui::profile + std::to_wstring(*damaged) + ui::checksumFailed, Tone::warning);
         else if (!draft) status_text(ui::unreadableProfile, Tone::warning);
+        else if (kept_external) status_text(ui::externalChangeKept, Tone::warning);
         else status_text(keep ? ui::draftVerified : ui::profileRead, keep ? Tone::ok : Tone::clean);
     } else if (auto* profile = std::get_if<ProfileRead>(&outcome)) {
         if (connection_stable && selected == profile->index && profile->battery_checked) {
@@ -857,12 +878,12 @@ void Window::accept_result() {
             break;
         case SaveState::failed:
             fresh = false;
-            status_text((profile_target ? ui::profilesUnchanged :
-                         ui::saveFailedVerified) + backup, Tone::warning);
+            status_text((result->inactive_profile_changed ? ui::unpublishedCopy :
+                         profile_target ? ui::profilesUnchanged : ui::saveFailedVerified) + backup, Tone::warning);
             break;
         case SaveState::persisted_activation_failed:
             fresh = false;
-            status_text(ui::writtenUnverified + backup, Tone::warning);
+            status_text(ui::activationUnverified + backup, Tone::warning);
             break;
         case SaveState::uncertain:
             fresh = false;
@@ -870,20 +891,22 @@ void Window::accept_result() {
                          ui::restoreUnverified) + backup, Tone::warning);
             break;
         }
-    } else if (was_checking_battery && !pending_tray_menu && selected && std::holds_alternative<Failure>(outcome)) {
-        // 无法核对端点时撤下旧百分比，下次悬停可重新取得读数。
-        redraw = devices.at(*selected).battery.has_value();
-        devices.at(*selected).battery.reset();
-    } else if (auto* failure = std::get_if<Failure>(&outcome);
-               failure && (!was_checking_profile || pending_tray_menu)) {
-        // 定时检查遇到休眠可在下次重试。用户打开菜单时须标明读数未核实并禁用切换。
-        redraw = true;
-        if (was_checking_profile) fresh = false;
-        if (failure->code == Errc::disconnected || failure->code == Errc::conflict ||
-            failure->code == Errc::timeout || failure->code == Errc::io ||
-            (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
-        if (was_importing) evidence_import_error = ui::importFailed + failure_text(*failure);
-        status_text((was_write ? ui::writeFailed : ui::operationFailed) + failure_text(*failure), Tone::warning);
+    } else if (auto* failure = std::get_if<Failure>(&outcome)) {
+        // 空闲轮询遇到休眠可在下次重试。已发现身份冲突或有操作在等候核对时，必须先让旧基准失效。
+        const bool idle_check = was_checking_profile && !pending_tray_menu && !after_preview && !queued_preview;
+        if (idle_check && (failure->code == Errc::timeout || failure->code == Errc::disconnected)) {
+            if (was_checking_battery && selected) {
+                redraw = devices.at(*selected).battery.has_value();
+                devices.at(*selected).battery.reset();
+            }
+        } else {
+            redraw = true;
+            if (was_checking_profile || failure->code == Errc::disconnected || failure->code == Errc::conflict ||
+                failure->code == Errc::timeout || failure->code == Errc::io ||
+                (was_write && failure->code == Errc::protocol) || !connection_stable) fresh = false;
+            if (was_importing) evidence_import_error = ui::importFailed + failure_text(*failure);
+            status_text((was_write ? ui::writeFailed : ui::operationFailed) + failure_text(*failure), Tone::warning);
+        }
     }
     const bool need_battery = was_checking_profile && !was_checking_battery && !std::holds_alternative<Failure>(outcome);
     outcome = std::monostate{};
@@ -896,6 +919,8 @@ void Window::accept_result() {
             if (!IsWindow(hwnd) || busy) return;
         }
     }
+    // 写入期间恢复窗口会排队一次读取。保留失败原因和备份位置，留待用户明确重读。
+    if (was_write && !saved) refresh_pending = false;
     finish_pending(!was_write || saved, need_battery);
     if (was_checking_profile) {
         if (auto pending = std::exchange(queued_preview, {});
@@ -939,6 +964,7 @@ void Window::set_profile(std::uint16_t target) {
 
 /** 用户切换或丢弃草稿时才采用新基准。CRC 损坏时仅开放可安全恢复的目标配置。 */
 void Window::adopt(std::optional<std::size_t> index, std::uint16_t preferred_sector) {
+    if (selected != index) preview_blocked = false;
     selected = index;
     base.reset();
     damaged.reset();
@@ -1045,6 +1071,7 @@ bool Window::confirm_unlisted_write() {
     const auto name = widen(id.name);
     const auto prompt = tr(ui::openQuote) + (name.empty() ? tr(ui::unnamedMouse) : name) +
         tr(ui::confirmUnlistedWriteBody);
+    if (dpi_track && GetCapture() == dpi_track) ReleaseCapture();
     if (ask(tr(ui::confirmUnlistedWrite), prompt, {{IDYES, tr(ui::continueAction)}, {IDCANCEL, tr(ui::cancel)}}, IDCANCEL) != IDYES)
         return false;
     // 模态窗口仍会分发拔插消息，确认只适用于弹窗时选中的设备。

@@ -13,6 +13,18 @@ using namespace lgh::gui;
 namespace {
 void check(bool passed, const char* message) { if (!passed) throw std::runtime_error(message); }
 
+/** 原生窗口、菜单和键盘消息都留在测试桌面，避免抢占当前桌面的焦点或接收用户输入。 */
+struct TestDesktop {
+    HDESK original = GetThreadDesktop(GetCurrentThreadId());
+    HDESK isolated = CreateDesktopW((L"LGHubLiteTest-" + std::to_wstring(GetCurrentProcessId())).c_str(),
+                                    nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    ~TestDesktop() {
+        if (!isolated) return;
+        SetThreadDesktop(original);
+        CloseDesktop(isolated);
+    }
+};
+
 Snapshot sample() {
     Snapshot s;
     s.identity = {"G502 X LIGHTSPEED", {1, 2, 3, 4}, {0x40, 0x9f, 0xc0, 0x98, 0, 0}, Bytes(16, 0x12)};
@@ -63,7 +75,10 @@ struct Backend final : EditorBackend {
     std::uint16_t sensor = saved.current_dpi;
     std::vector<std::uint16_t> previews;
     std::optional<WriteRequest> last_write;
+    std::optional<SaveState> write_failure;
     std::optional<std::uint16_t> lose_preview_reply;
+    std::optional<std::uint16_t> restore_expected;
+    std::optional<Errc> profile_failure;
     bool fail_next_restore = false;
     bool fail_settings_write = false;
     unsigned profile_reads = 0, full_reads = 0, battery_reads = 0;
@@ -96,6 +111,7 @@ struct Backend final : EditorBackend {
     }
     std::optional<Snapshot> read_profile_change(const ConnectedDevice& previous, std::optional<BatteryStatus>* battery) override {
         ++profile_reads;
+        if (profile_failure) throw Error(*profile_failure, "Profile check failed");
         if (battery) { ++battery_reads; *battery = charge; }
         if (saved.mode == previous.snapshot.mode && saved.active_sector == previous.snapshot.active_sector &&
             saved.dpi_index == previous.snapshot.dpi_index) return {};
@@ -116,6 +132,7 @@ struct Backend final : EditorBackend {
     }
     SaveResult write(const WriteRequest& request) override {
         last_write = request;
+        if (write_failure) return {*write_failure, "Injected failure", "test.lghbackup"};
         saved = request.base.snapshot;
         check(sensor == saved.current_dpi, "Saving should end the runtime preview first");
         saved.sectors.at(request.patch.sector) = apply_patch(saved, request.patch);
@@ -124,14 +141,16 @@ struct Backend final : EditorBackend {
         sensor = saved.current_dpi = settings.dpi.values[saved.dpi_index];
         return {SaveState::success, "verified", "test.lghbackup", saved};
     }
-    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::uint16_t expected,
+    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::optional<std::uint16_t> expected,
                                              std::uint16_t value, bool restoring) override {
         check(restoring || sensor == expected, "Preview did not carry forward the actual DPI");
         previews.push_back(value);
+        if (restoring) restore_expected = expected;
         if (restoring && fail_next_restore) {
             fail_next_restore = false;
             throw Error(Errc::disconnected, "Cannot restore until reconnect");
         }
+        if (restoring && expected && sensor != expected && sensor != value) return {};
         sensor = value >= 13000 ? static_cast<std::uint16_t>(value + 25) : value;
         if (value == lose_preview_reply) throw Error(Errc::timeout, "Lost the device reply");
         return sensor;
@@ -201,6 +220,54 @@ void check_photos() {
     }
 }
 
+/** 同一占位 ID 可能来自不同鼠标。重扫时不得借此从首选设备跳回身份不明的端点。 */
+void check_unverified_device_selection() {
+    for (auto id : {Bytes(4, 0), Bytes(4, 0xff), Bytes{}}) {
+        Backend backend;
+        Window app(nullptr, backend);
+        auto unknown = sample();
+        unknown.identity.unit_id = id;
+        read(app, unknown);
+        check(app.base && !app.draft, "A placeholder ID should permit inspection only");
+        complete(app, ReadOutcome{Scan{{target(backend.saved), target(unknown)}, false, {}}, {}, {}});
+        check(app.selected == 0 && app.base->snapshot.identity == backend.saved.identity,
+              "Identical placeholder IDs were treated as a verified device match");
+    }
+}
+
+/** 目录未发布和副本已写入可以同时成立，保留备份提示并阻止直接重新提交。 */
+void check_unpublished_copy() {
+    Backend backend;
+    Window app(nullptr, backend);
+    read(app, backend.saved);
+    app.profile_change_target = 3;
+    complete(app, SaveResult{SaveState::failed, "Disabled profile copied", "copy.lghbackup", {}, true}, true);
+    check(!app.fresh && !app.access_issue().empty() && app.tone == Tone::warning &&
+          app.status.chinese.find(L"停用") != std::wstring::npos &&
+          app.status.english.find(L"disabled") != std::wstring::npos &&
+          app.status.english.find(L"copy.lghbackup") != std::wstring::npos,
+          "A failed clone hid the persisted copy or the backup path");
+}
+
+/** 放弃草稿触发的重读应显示外部调整，后续显式读取再清除提示。 */
+void check_discard_external_change() {
+    Backend backend;
+    Window app(nullptr, backend);
+    read(app, backend.saved);
+    app.select_dpi(1, 1700);
+    app.accept_result();
+    backend.sensor = 2200;
+    app.discard();
+    while (app.worker.joinable()) app.accept_result();
+    check(!app.dirty() && app.matches_latest() && app.base->snapshot.current_dpi == 2200 &&
+          app.tone == Tone::warning && app.status.chinese.find(L"外部") != std::wstring::npos &&
+          app.status.english.find(L"external") != std::wstring::npos && !backend.last_write,
+          "Discard silently replaced the external change warning with a normal read status");
+    app.read();
+    app.accept_result();
+    check(app.tone == Tone::clean, "The external change notice persisted after an explicit reload");
+}
+
 /** 从第四档点选第二档并拖动，确认只保留最新预览，保存仍激活第二档。 */
 void check_dpi_preview() {
     Backend backend;
@@ -268,6 +335,37 @@ void check_dpi_recovery(bool reload_first) {
           "Reload and discard should recover a preview that applied a different value");
 }
 
+/** 第二次预览丢回复与已读回后恢复断线的处理不同。重连时只后者有可信的预期值。 */
+void check_preview_retry_baseline() {
+    for (bool lost_reply : {false, true}) {
+        Backend backend;
+        Window app(nullptr, backend);
+        app.evidence_path = L"fixture";
+        read(app, backend.saved);
+        app.select_dpi(0, 900);
+        app.accept_result();
+        if (lost_reply) backend.lose_preview_reply = 13000;
+        app.select_dpi(1, 13000);
+        app.accept_result();
+        backend.fail_next_restore = true;
+        app.discard();
+        app.refresh_pending = app.close_pending = true;
+        app.accept_result();
+        check(!app.refresh_pending && !app.close_pending && !app.worker.joinable() && backend.previews.size() == 3,
+              "A queued refresh or exit survived a failed restore");
+        const auto expected = lost_reply ? std::nullopt : std::optional<std::uint16_t>(13025);
+        check(app.unverified_preview && backend.restore_expected == expected && app.dirty(),
+              "Recovery used an obsolete sensor value after a later preview lost its reply");
+        if (!lost_reply) backend.sensor = 2200; // 重连后其他应用修改了当前档位的运行 DPI。
+        app.discard();
+        while (app.worker.joinable()) app.accept_result();
+        check(backend.restore_expected == expected && backend.sensor == (lost_reply ? 3500 : 2200) &&
+              app.base->snapshot.current_dpi == backend.sensor && !app.dirty() && !app.unverified_preview &&
+              !app.live_preview && !backend.last_write,
+              "Retrying a confirmed preview restoration overwrote an external DPI change");
+    }
+}
+
 /** 在窗口恢复的两种时序下走同一托盘切换和重读路径，同时覆盖单独切档与未保存草稿。 */
 void check_tray_profile_selection(bool reopen_while_switching) {
     Backend backend;
@@ -301,6 +399,39 @@ void check_tray_profile_selection(bool reopen_while_switching) {
     check(app.sector == 2 && app.matches_latest() && app.dirty() && app.draft->rate_hz == 500 &&
           backend.saved.active_sector == 1 && !backend.last_write,
           "Tray profile selection should keep unsaved edits attached to the original profile");
+}
+
+/** 保存结果返回前从托盘重新打开窗口，自动刷新不能盖掉故障提示或直接开放重试。 */
+void check_failed_save_on_reopen() {
+    for (auto state : {SaveState::failed, SaveState::uncertain, SaveState::persisted_activation_failed}) {
+        Backend backend;
+        backend.write_failure = state;
+        Window app(nullptr, backend);
+        app.has_tray = true;
+        app.evidence_path = L"fixture";
+        read(app, backend.saved);
+        // 只切换档位时没有扇区写入，激活失败不能声称已经写入。
+        if (state == SaveState::persisted_activation_failed) app.draft->active_dpi = 1;
+        else app.draft->rate_hz = 500;
+        app.save();
+        app.minimize();
+        app.dispatch(tray_event, 0, WM_LBUTTONDBLCLK);
+        app.accept_result();
+        check(!app.worker.joinable() && backend.last_write && app.dirty() && !app.matches_latest() &&
+              app.tone == Tone::warning && app.status.chinese.find(L"test.lghbackup") != std::wstring::npos &&
+              app.status.english.find(L"test.lghbackup") != std::wstring::npos,
+              "Reopening the editor swallowed an unverified write result and its backup location");
+        if (state == SaveState::persisted_activation_failed)
+            check(app.status.chinese.find(L"已写入") == std::wstring::npos &&
+                  app.status.english.find(L"written") == std::wstring::npos,
+                  "Activation-only failure claimed that a profile had been written");
+        app.save();
+        check(!app.worker.joinable(), "A failed save was retried without reloading");
+        app.read();
+        app.accept_result();
+        check(app.matches_latest() && app.dirty() && !app.worker.joinable(),
+              "Explicit reload did not recover an unchanged profile and draft");
+    }
 }
 
 /** 后台首次悬停才发现设备，已有设备仅在缓存过期后读取一次电量，不影响草稿或运行 DPI。 */
@@ -432,6 +563,76 @@ void check_profile_sync_during_preview() {
     check(app.hidden && !app.live_preview && !app.after_preview && app.sector == 1 && app.dirty() &&
           !app.matches_latest() && backend.sensor == 1600 && backend.previews.size() == 1,
           "Hiding after an external profile switch should leave the new profile DPI intact");
+}
+
+/** 在定时同步和托盘取电量的间隙，身份冲突必须使旧端点失效，失败的核对不能放行等候中的写入。 */
+void check_failed_profile_check() {
+    for (bool battery : {false, true}) {
+        for (auto failure : {Errc::conflict, Errc::protocol, Errc::unsupported, Errc::disconnected, Errc::timeout}) {
+            Backend idle;
+            idle.profile_failure = failure;
+            Window viewer(nullptr, idle);
+            read(viewer, idle.saved);
+            viewer.check_profile(battery);
+            viewer.accept_result();
+            check(viewer.matches_latest() == (failure == Errc::timeout || failure == Errc::disconnected),
+                  "Only a transient idle check may retry on the same endpoint");
+            for (bool save : {false, true}) {
+                Backend backend;
+                backend.profile_failure = failure;
+                Window app(nullptr, backend);
+                app.evidence_path = L"fixture";
+                read(app, backend.saved);
+                app.devices.at(*app.selected).battery = BatteryStatus{52, false};
+                app.check_profile(battery);
+                if (save) {
+                    app.draft->rate_hz = 500;
+                    app.save();
+                } else app.select_dpi(1, 1650);
+                app.accept_result();
+                check(!app.worker.joinable() && !app.matches_latest() && !app.access_issue().empty() &&
+                      app.dirty() && app.tone == Tone::warning && !backend.last_write && backend.previews.empty(),
+                      "A failed runtime check released an unverified preview or save");
+                check(app.tray_tip().ends_with(L"当前电量：暂无读数"), "A failed check retained the old battery reading");
+                app.read();
+                app.accept_result();
+                check(app.matches_latest() && (save ? app.draft->rate_hz == 500 : app.draft->dpi.values[1] == 1650) &&
+                      !app.worker.joinable() && !backend.last_write && backend.previews.empty(),
+                      "Reload should retain the draft without resubmitting the failed operation");
+            }
+        }
+    }
+}
+
+/** 直接试用和等候轮询后试用都需要首次确认。取消后连续输入只改草稿，不再弹窗或发送。 */
+void check_unlisted_preview(const Snapshot& mouse) {
+    for (bool polling : {false, true}) {
+        for (int answer : {IDCANCEL, IDYES}) {
+            Backend backend;
+            backend.saved = mouse;
+            Window app(nullptr, backend);
+            complete(app, ReadOutcome{Scan{{target(mouse)}, false, {}}, proof(mouse), {}});
+            unsigned prompts = 0;
+            app.confirm_override = [&](std::wstring_view, std::wstring_view) { ++prompts; return answer; };
+            if (polling) app.check_profile();
+            app.select_dpi(1, 1650);
+            while (app.worker.joinable()) app.accept_result();
+            app.select_dpi(1, 1700);
+            while (app.worker.joinable()) app.accept_result();
+            check(prompts == 1 && app.dirty() && app.draft->dpi.values[1] == 1700 && !backend.last_write,
+                  "Live preview on an unlisted mouse must request first-write confirmation once");
+            if (answer == IDCANCEL)
+                check(backend.previews.empty() && app.confirmed_unlisted_writes.empty(),
+                      "Canceling the first preview changed an unlisted mouse");
+            else
+                check(backend.previews == std::vector<std::uint16_t>{1650, 1700} && backend.sensor == 1700,
+                      "Confirmed previews did not reach the selected unlisted mouse");
+            app.discard();
+            while (app.worker.joinable()) app.accept_result();
+            check(prompts == 1 && backend.sensor == mouse.current_dpi && !app.dirty(),
+                  "Discarding an unlisted preview should restore the original DPI without a new prompt");
+        }
+    }
 }
 
 LRESULT CALLBACK forward_editor_commands(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR context) {
@@ -1184,6 +1385,19 @@ void check_native_controls() {
           IsWindowEnabled(save) && IsWindowEnabled(restore) && !backend.last_write,
           "Returning from settings should restore the editor tab, preserve the draft and unlock both actions");
 
+    // 点击保存时定时核对仍在进行。下一次点击不能悄悄改变本次提交的内容。
+    backend.saved = app.base->snapshot;
+    backend.sensor = backend.saved.current_dpi;
+    app.dispatch(WM_TIMER, profile_timer, 0);
+    SendMessageW(save, BM_CLICK, 0, 0);
+    SendMessageW(app.control(rate_first), BM_CLICK, 0, 0);
+    while (app.worker.joinable()) app.accept_result();
+    check(backend.last_write.has_value(), "Save did not resume after the background check");
+    check(backend.last_write->patch.rate_hz == 500 && !app.dirty() &&
+          app.draft->rate_hz == 500 && IsWindowEnabled(app.control(rate_first)),
+          "An edit after clicking Save leaked into a request waiting for the background check");
+    SendMessageW(app.control(rate_first), BM_CLICK, 0, 0);
+
     app.has_tray = true;
     SendMessageW(app.hwnd, WM_CLOSE, 0, 0);
     check(!app.hidden && IsWindowVisible(app.hwnd) && IsIconic(app.hwnd) && app.has_tray && app.dirty(),
@@ -1354,7 +1568,8 @@ void check_tray_menu_symmetry() {
 
 void check_evidence_record_names() {
     const auto dir = std::filesystem::temp_directory_path() /
-        ("lgh-evidence-" + std::to_string(GetCurrentProcessId()));
+        ("lgh-evidence-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+    check(std::filesystem::create_directory(dir), "Cannot reserve a private directory for test evidence");
     struct Cleanup {
         std::filesystem::path path;
         ~Cleanup() {
@@ -1362,8 +1577,6 @@ void check_evidence_record_names() {
             std::filesystem::remove_all(path, ec);
         }
     } cleanup{dir};
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
 
     auto wired = sample();
     wired.connection = Connection::wired;
@@ -1412,6 +1625,8 @@ void check_evidence_record_names() {
 
 int main() {
     try {
+        TestDesktop desktop;
+        check(desktop.isolated && SetThreadDesktop(desktop.isolated), "Cannot isolate the editor test desktop");
         check_photos();
         for (const auto& layout : physical_layouts) {
             Identity id;
@@ -1427,16 +1642,22 @@ int main() {
                   "Native guide should name only physical buttons on catalogued mice");
         }
         check_evidence_record_names();
+        check_unpublished_copy();
+        check_unverified_device_selection();
+        check_discard_external_change();
         check_dpi_preview();
         check_dpi_recovery(true);
         check_dpi_recovery(false);
+        check_preview_retry_baseline();
         check_tray_profile_selection(false);
         check_tray_profile_selection(true);
+        check_failed_save_on_reopen();
         check_mouse_profile_on_reopen();
         check_tray_battery();
         check_mouse_profile_sync(WM_CONTEXTMENU);
         check_mouse_profile_sync(WM_LBUTTONUP);
         check_profile_sync_during_preview();
+        check_failed_profile_check();
         check_native_controls();
         check_tray_menu_symmetry();
         Backend backend;
@@ -1490,6 +1711,7 @@ int main() {
             unlisted.identity.model_id = {0xc0, 0x7e, 0, 0, 0, 0};
             unlisted.connection = Connection::wired;
             unlisted.caps.descriptor[1] = 2;
+            check_unlisted_preview(unlisted);
 
             Backend unlisted_backend;
             unlisted_backend.saved = unlisted;
@@ -1569,6 +1791,19 @@ int main() {
             check(prompts == 6 && uapp.confirmed_unlisted_writes.size() == 2 && !uapp.dirty(),
                   "A different unlisted mouse unit_id should require its own first-save confirmation");
             uapp.confirmed_unlisted_writes.clear();
+            SendMessageW(uapp.control(dpi_tab), BM_CLICK, 0, 0);
+            RECT track{};
+            GetClientRect(uapp.dpi_track, &track);
+            const auto x = static_cast<int>(std::lround(36 + (track.right - 72) * 0.66 * (2000 - 100) / (4000 - 100)));
+            bool released = false;
+            uapp.confirm_override = [&](std::wstring_view, std::wstring_view) {
+                released = GetCapture() != uapp.dpi_track && uapp.dragging < 0;
+                return IDCANCEL;
+            };
+            SendMessageW(uapp.dpi_track, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, uapp.dpi_axis_y));
+            SendMessageW(uapp.dpi_track, WM_LBUTTONUP, 0, MAKELPARAM(x, uapp.dpi_axis_y));
+            check(released && uapp.draft->active_dpi == 2 && !uapp.worker.joinable() && unlisted_backend.previews.empty(),
+                  "An unlisted DPI drag kept mouse capture while requesting consent");
             uapp.confirm_override = [&](std::wstring_view, std::wstring_view) {
                 uapp.base.reset();
                 return IDYES;

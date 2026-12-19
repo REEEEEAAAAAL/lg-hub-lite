@@ -25,6 +25,8 @@ does not include the libratbag runtime or its macro implementation.
 Device-information fields were also checked against Logitech's public HID++
 0x0003 v1 specification (notably the active-link PID in firmware reply bytes
 9–10): https://lekensteyn.nl/files/logitech/x0003_deviceinfo.html .
+The sensor index, discrete DPI list and step encoding follow the
+[HID++ 0x2201 v1 Adjustable DPI specification](https://lekensteyn.nl/files/logitech/x2201_adjustabledpi.html).
 Local device snapshots and backups are excluded from the source and portable distributions.
 
 The G502, G PRO Wireless, G604 and G903 HERO cases in `tests/tests.cpp` reproduce selected public

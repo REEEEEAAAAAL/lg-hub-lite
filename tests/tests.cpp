@@ -1,11 +1,15 @@
 #include "lgh/core.hpp"
 #include "lgh/editor.hpp"
+#include "../src/acceptance_trial.hpp"
 #include "openmouse_captures.hpp"
 #include <algorithm>
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
+#include <iterator>
+#include <random>
 #ifdef _WIN32
 #include "lgh/windows.hpp"
 #endif
@@ -13,6 +17,21 @@
 using namespace lgh;
 namespace {
 void check(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+/** 只清理当前测试进程独占创建的目录，允许两种构建并行运行。 */
+struct TestDirectory {
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("lgh-tests-" + std::to_string(std::random_device{}()));
+    TestDirectory() { check(std::filesystem::create_directory(path), "Cannot reserve test directory"); }
+    ~TestDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+        if (error) std::cerr << "Test directory cleanup failed: " << error.message() << '\n';
+    }
+};
+const std::filesystem::path& test_directory() {
+    static const TestDirectory directory;
+    return directory.path;
+}
 template<class F> void rejects(F&& f, Errc expected = Errc::invalid) {
     try { f(); } catch (const Error& e) { check(e.code == expected, "Wrong error code"); return; }
     throw std::runtime_error("Expected rejection");
@@ -286,8 +305,60 @@ void service_tests(std::vector<Test>& tests) {
         check(r.state==SaveState::success && d.state.sectors==original.sectors && b.saved==damaged,"Damaged sector recovery");
     }});
 }
+
+#include "protocol_faults.inc"
+#include "config_reliability.inc"
+#include "transaction_faults.inc"
+
+/**
+ * 只在显式指定本机样本时执行。真实快照和验收文件仅用作输入，备份和设备均在内存中。
+ * 在每个启用页只改一次回报率，检查完整目录及各页后，再从该次备份还原。
+ */
+void replay_capture(const Evidence& proof, const std::filesystem::path& path) {
+    const auto original = read_snapshot(path);
+    proof.validate_for(original);
+    const auto profiles = enabled_profiles(original);
+    const auto rates = supported_rates(original.caps);
+    for (const auto sector : profiles) {
+        const auto settings = profile_settings(original, sector);
+        const auto rate = std::find_if(rates.begin(), rates.end(), [&](unsigned hz) { return hz != settings.rate_hz; });
+        check(rate != rates.end(), "Replay requires an alternative report rate");
+        auto expected = original.sectors;
+        expected.at(sector)[0] = static_cast<std::uint8_t>(1000 / *rate);
+        seal(expected.at(sector));
+        FakeDevice device;
+        FakeBackup backups;
+        ConfigService service(device, backups);
+        device.state = original;
+        Patch patch;
+        patch.sector = sector;
+        patch.rate_hz = *rate;
+        const auto save = service.save(original, patch, proof, true, settings.dpi.default_index);
+        check(save.state == SaveState::success && save.verified_snapshot == device.state &&
+              backups.saved == original && device.state.sectors == expected, "Replay changed unrelated data");
+        const auto backup = backups.saved;
+        const auto restored = service.restore(*save.verified_snapshot, backup, proof, sector);
+        check(restored.state == SaveState::success && restored.verified_snapshot == device.state &&
+              backups.saved == *save.verified_snapshot && device.state.sectors == original.sectors &&
+              device.writes == 2 && device.activations == 2, "Replay failed to restore the exact original pages");
+    }
+    std::cout << "PASS offline capture with " << profiles.size() << " enabled profiles\n";
 }
-int main() {
+}
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        try {
+            check(argc >= 4 && std::string_view(argv[1]) == "--replay",
+                  "Usage: lgh_tests --replay <first-capture> <snapshot> [snapshot ...]");
+            const std::filesystem::path first = argv[2];
+            const auto proof = read_evidence(first, {}, first.parent_path() / "validation.txt");
+            for (int i = 3; i < argc; ++i) replay_capture(proof, argv[i]);
+            return 0;
+        } catch (const std::exception& e) {
+            std::cerr << "FAIL offline capture: " << e.what() << '\n';
+            return 1;
+        }
+    }
     std::vector<Test> tests{
         {"CRC standard vector and corruption", [] {
             check(crc16(Bytes{'1','2','3','4','5','6','7','8','9'}) == 0x29b1, "CRC vector");
@@ -684,12 +755,66 @@ int main() {
             auto s=sample(); Patch p; p.sector=1; check(apply_patch(s,p)==s.sectors[1], "No-op changed bytes");
         }},
         {"snapshot round trip exclusive creation and corruption", [] {
-            auto path=std::filesystem::temp_directory_path()/"lgh-tests-roundtrip.lghsnap";
+            auto path=test_directory()/"roundtrip.lghsnap";
             auto s=sample(); write_snapshot(path,s,false); check(read_snapshot(path)==s,"Snapshot round trip");
             rejects([&] { write_snapshot(path,s); },Errc::backup);
             { std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out); file.put('X'); }
             rejects([&] { read_snapshot(path); });
             std::filesystem::remove(path);
+        }},
+        {"concurrent exclusive snapshot writers leave exactly one complete winner", [] {
+            const auto path = test_directory() / "shared.lghsnap";
+            const auto a = sample(255), b = sample(256);
+            auto save = [&](const Snapshot& snapshot) {
+                try { write_snapshot(path, snapshot); return true; }
+                catch (const Error& error) {
+                    if (error.code != Errc::backup) throw;
+                    return false;
+                }
+            };
+            auto first = std::async(std::launch::async, save, std::cref(a));
+            const bool second_won = save(b);
+            check(first.get() != second_won && read_snapshot(path) == (second_won ? b : a),
+                  "Concurrent snapshot writes overwrote or damaged a file");
+        }},
+        {"an intact file checksum cannot hide broken snapshot framing or a damaged inner page", [] {
+            const auto path = test_directory() / "framing.lghsnap";
+            const auto base = sample();
+            write_snapshot(path, base);
+            Bytes bytes;
+            {
+                std::ifstream input(path, std::ios::binary);
+                bytes.assign(std::istreambuf_iterator<char>(input), {});
+            }
+            const auto rewrite = [&](Bytes data) {
+                seal(data);
+                std::ofstream output(path, std::ios::binary);
+                output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                output.close();
+                check(output.good(), "Cannot save corrupt test snapshot");
+            };
+            for (unsigned fault = 0; fault < 5; ++fault) {
+                auto invalid = bytes;
+                // v1 的每页先存两字节编号、两字节长度，文件最后两字节为外层 CRC。
+                const auto last = bytes.size() - 2 - 255 - 4;
+                switch (fault) {
+                case 0: invalid[7] = 2; break;
+                case 1: invalid[8] = 0xff; break;
+                case 2: invalid[last + 1] = 1; break;
+                case 3: invalid.resize(bytes.size() - 1); break;
+                case 4: invalid.push_back(0); break;
+                }
+                rewrite(std::move(invalid));
+                rejects([&] { read_snapshot(path); });
+            }
+            bytes[bytes.size() - 9] ^= 1;
+            rewrite(bytes);
+            auto damaged = read_snapshot(path);
+            rejects([&] { validate_snapshot(damaged); }, Errc::unsupported);
+            FakeDevice device;
+            FakeBackup backups;
+            rejects([&] { ConfigService(device, backups).restore(base, damaged, evidence(base), 1); }, Errc::unsupported);
+            check(!device.reads && !device.writes && !backups.calls, "Invalid backup initiated a transaction");
         }},
         {"dual connection evidence verifies identity and geometry", [] {
             auto s=sample(); Evidence e{s,s,{},{},true}; e.wired.connection=Connection::wired;
@@ -699,6 +824,9 @@ int main() {
         }}
     };
     service_tests(tests);
+    protocol_fault_tests(tests);
+    config_reliability_tests(tests);
+    transaction_fault_tests(tests);
     tests.push_back({"255 byte memory read overlaps final block correctly", [] {
         auto bytes=sample().sectors.at(1); FakeTransport t; Protocol p(t,1); unsigned last=0;
         t.on_send=[&](const Bytes& request) {
@@ -732,7 +860,7 @@ int main() {
         check(t.sends==4,"Write continued after chunk error");
     }});
     tests.push_back({"patch parser rejects duplicate fields extra tokens and unknown commands", [] {
-        auto path=std::filesystem::temp_directory_path()/"lgh-tests-patch.txt";
+        auto path=test_directory()/"patch.txt";
         auto write=[&](const char* text) { std::ofstream file(path); file<<text; };
         write("sector 1\nrate 500\nbutton 1 key 6 3\n");
         auto patch=read_patch(path); check(patch.sector==1 && patch.rate_hz==500 && patch.buttons.at(1).modifiers==3,"Patch parse");
@@ -742,8 +870,32 @@ int main() {
         write("sector -1\n"); rejects([&] { read_patch(path); });
         std::filesystem::remove(path);
     }});
+    tests.push_back({"CLI DPI edits preserve a reserved Shift byte only on devices without Shift", [] {
+        const auto path = test_directory() / "dpi-patch.txt";
+        auto parse = [&](const char* shift) {
+            std::ofstream(path) << "sector 1\ndpi 850 1600 2400 3200 4000 0 " << shift << '\n';
+            return read_patch(path);
+        };
+        auto base = sample();
+        const auto patch = parse("255");
+        rejects([&] { apply_patch(base, patch); });
+        base.caps.descriptor[9] = 2;
+        rejects([&] { apply_patch(base, patch); });
+        base.sectors.at(1)[2] = 0xff;
+        seal(base.sectors.at(1));
+        auto expected = base.sectors.at(1);
+        expected[3] = 0x52; // 850 DPI = 0x0352，原值 800 DPI = 0x0320。
+        seal(expected);
+        check(apply_patch(base, patch) == expected, "CLI patch damaged the unused Shift field");
+        rejects([&] { parse("256"); });
+    }});
+    tests.push_back({"numeric overflow in a patch is an invalid field", [] {
+        const auto path = test_directory() / "overflow.txt";
+        std::ofstream(path) << "sector " << std::string(400, '9');
+        rejects([&] { read_patch(path); });
+    }});
     tests.push_back({"file backup persists and reopens exact snapshot", [] {
-        auto root=std::filesystem::temp_directory_path()/"lgh-tests-backup";
+        auto root=test_directory()/"backup";
         FileBackups store(root); auto s=sample(); auto path=store.persist(s);
         check(read_snapshot(path)==s,"File backup verification");
         std::filesystem::remove(path); std::filesystem::remove(root);
@@ -761,7 +913,7 @@ int main() {
         check(t.sends==1,"Disconnected request retried");
     }});
     tests.push_back({"acceptance parser requires dual capture and physical confirmation", [] {
-        auto root=std::filesystem::temp_directory_path()/"lgh-tests-acceptance";
+        auto root=test_directory()/"acceptance";
         std::filesystem::create_directories(root);
         auto s=sample(); auto wired=s; wired.connection=Connection::wired;
         write_snapshot(root/"wired",wired,false); write_snapshot(root/"wireless.lghsnap",s,false);
@@ -828,7 +980,7 @@ int main() {
         rejects([&] { apply_patch(s,p); });
     }});
     tests.push_back({"file backup fails when destination is not a directory", [] {
-        auto path=std::filesystem::temp_directory_path()/"lgh-tests-backup-obstacle";
+        auto path=test_directory()/"backup-obstacle";
         { std::ofstream file(path); file<<"test"; }
         FileBackups backups(path); rejects([&] { backups.persist(sample()); },Errc::backup);
         std::filesystem::remove(path);
@@ -1083,6 +1235,9 @@ int main() {
         check(result.state == SaveState::failed && device.writes == 1 && device.reconnects == 1 &&
               device.state.sectors.at(0) == base.sectors.at(0) && backups.saved == base,
               "Failed clone should leave the directory untouched and retain a backup");
+        check(result.inactive_profile_changed && result.detail.find("Disabled profile") != std::string::npos &&
+              device.state.sectors.at(3) == base.sectors.at(1) && !result.verified_snapshot,
+              "A committed disabled page must be distinguished from an untouched device");
     }});
     tests.push_back({"append a profile to a short directory with uninitialized sectors", [] {
         FakeDevice device; FakeBackup backups; ConfigService service(device, backups);

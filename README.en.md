@@ -20,7 +20,7 @@
 
 LG Hub Lite reads and configures onboard profiles on compatible Logitech gaming mice directly over Logitech HID++ 2.0, without installing or running Logitech G HUB or Onboard Memory Manager (OMM).
 
-**Just want to see your settings?** Connect your mouse and open the app to view its current onboard settings. Before you can live-preview DPI, save settings to the mouse, restore a backup, or switch profiles or DPI stages from the tray, [prepare a validation folder for your mouse](#prepare-a-validation-folder-before-your-first-save) once. Before every write, the app backs up all settings stored on the mouse.
+**Just want to see your settings?** Connect your mouse and open the app to view its current onboard settings. Before you can live-preview DPI, save settings to the mouse, restore a backup, or switch profiles or DPI stages from the tray, [prepare a validation folder for your mouse](#prepare-a-validation-folder-before-your-first-save) once. The app backs up the full configuration before writing to onboard storage.
 
 ## Screenshots
 
@@ -87,7 +87,7 @@ An OpenMouse contributor verified DPI writes and readback on a first-generation 
 
 ### Features
 
-- **DPI stages**: Configure up to five DPI stages, enable or disable individual slots, and choose a default stage plus a Shift stage when supported. On the ruler, a filled dot marks the active stage and a ring marks the selection, with `stage · DPI` tags elevated by DPI value. Click a stage, drag a marker, or type a value to preview runtime DPI live; discarding the draft restores the previous running DPI.
+- **DPI stages**: Configure up to five DPI stages, enable or disable individual slots, and choose a default stage plus a Shift stage when supported. On the ruler, a filled dot marks the active stage and a ring marks the selection, with `stage · DPI` tags elevated by DPI value. Click a stage, drag a marker, or type a value to preview DPI live. Discarding the draft attempts to restore the previous DPI. If the stage or confirmed preview value changed externally, the app preserves that change and shows a notice after reloading the mouse settings.
 - **Polling rate**: Lists supported frequencies and report intervals, letting you compare the saved profile rate, the draft rate, and the live rate shown in the header.
 - **Primary-layer button bindings**: Supports mouse actions, single keys, keyboard shortcuts with 8 individual left/right modifiers (Left/Right Ctrl, Shift, Alt, Win), 7 media keys, native DPI/profile actions, and disabled buttons. Protocol slot `0` is protected. A normal left click may be assigned to another slot, and at least one must remain when saving. The G502 X family uses top and side photos. Classic G502, G102/G203, G304/G305, G703, PRO X SUPERLIGHT, G PRO Wireless, G903 and G604 layouts have interactive top and side illustrations. Select a physical button in either view to see its binding. The slot selector shows each current binding, with physical button names for known layouts and slot numbers for other layouts. Edits preserve untouched secondary-layer and unknown bindings.
 - **Onboard profiles**: View the active profile in the header, choose a profile under **Profile to edit**, copy an existing profile into a free slot, or disable a profile while keeping at least one enabled.
@@ -162,7 +162,7 @@ Keep captures and backups on your computer. They contain your mouse’s device i
 ### Backups and recovery
 
 - **When you select Save to mouse, the app makes a backup first.** It rereads the settings, checks for conflicting software or changes made outside the app, and backs up the full configuration to `%LOCALAPPDATA%\LGHubLite\backups`. It checks that it can read the backup before writing to the mouse.
-- **After writing, the app checks what the mouse stored.** It reads the settings back and compares them byte for byte. Once they match, it activates the profile and checks the actual DPI and polling rate.
+- **After writing, the app checks what the mouse stored.** It reads the settings back and compares them byte for byte. If the mode, active profile or DPI stage changed during the write, the app skips activation and asks you to reload. Otherwise, after a match it activates the profile and checks the actual DPI and polling rate when available.
 - **If the connection drops, select Reload first.** Do the same if you see a request to reload and verify the device state. The app waits for you to decide what to do next. To restore an earlier state, choose the target profile under **Profile to edit**, select **Restore backup**, pick an original backup from this mouse, and confirm. [Detailed save and restore steps](docs/testing_en.md#save-and-restore-steps)
 
 ## Build and test
@@ -178,11 +178,17 @@ ctest --test-dir $buildDir --output-on-failure
 
 The build directory contains both `LG Hub Lite.exe` and `lghub-lite-cli.exe` ([CLI usage and offline draft examples](docs/testing_en.md#offline-drafts)). The default build enables device writes (`LGH_ENABLE_DEVICE_WRITES=ON`). To build a read-only version with device writes and DPI previews disabled, configure with `-DLGH_ENABLE_DEVICE_WRITES=OFF` (for example, in `build-readonly`).
 
+The Windows CTest suite runs offline. `core` tests edits, backups, recovery and combined faults. Generated cases print a seed on failure. `hid_device` uses simulated HID++ endpoints. `editor_flow` uses a simulated backend and needs permission to create a separate desktop. `validation_wizard` simulates capture in a temporary folder. Use separate build directories for read-only and write-enabled builds. The portable package excludes the tests.
+
+To replay local captures, run `lgh_tests.exe --replay <first-validation-capture> <snapshot> [more snapshots...]`. Keep the second validation capture and `validation.txt` next to the first capture. This test changes and restores the polling rate of each enabled profile in memory. It needs at least two available rates. Keep device files private.
+
 The following command installs `LG Hub Lite.exe`, `lghub-lite-cli.exe`, the guided validation wizard (`prepare-validation.bat` and `scripts/prepare-validation.ps1`), both READMEs, the [project license](LICENSE), the [third-party notices](THIRD_PARTY_NOTICES.md), and both testing guides, including the [English guide](docs/testing_en.md), into a portable folder. The portable READMEs load screenshots online from the matching release tag. MinGW builds also install runtime notices under `licenses/`.
 
 ```powershell
-cmake --install $buildDir --prefix "$buildDir/portable"
+cmake --install $buildDir --prefix "$buildDir/portable" --strip
 ```
+
+With MinGW, `--strip` removes debugging information and symbol tables from the installed copies. The original build retains symbols.
 
 <details>
 <summary>Visual Studio 2022 (MSVC)</summary>
@@ -202,7 +208,7 @@ The executables are placed in `build-msvc/Release/`. To create the portable fold
 Issues and pull requests are welcome for hardware test results, documentation improvements and support for additional mouse models.
 
 - **Test a pending model.** Follow the [capture and validation instructions](docs/testing_en.md#read-only-diagnostics-and-local-validation) for read-only diagnostics, polling-rate checks and physical button verification. Include the model, connection, checks performed and results in your issue.
-- **Use or contribute unlisted Logitech models**: Any Logitech HID++ 2.0 mouse with `0x2201` + `0x8100` onboard formats 1–5 (255/256-byte sectors) can unlock editing and writes once `prepare-validation.bat` verifies link consistency (dual-mode models still require separate wired and wireless captures, while single-link models capture twice on their sole transport). The editor asks for confirmation when loading a validation folder for an unlisted mouse. Each session asks again the first time you save, restore or switch settings on that mouse. The button selector shows slot numbers when a physical layout is unavailable. The wizard also offers optional physical-button recording and automatically exports a redacted `contribution-report.md` via `lghub-lite-cli.exe report` with `unit_id` stripped (including read-only diagnostics on format 6/7 devices). Feel free to share `contribution-report.md` in issues or PRs; **never upload raw `.lghsnap` or `.lghbackup` files publicly**, as they contain your device `unit_id` and original settings.
+- **Use or contribute unlisted Logitech models**: Any Logitech HID++ 2.0 mouse with `0x2201` + `0x8100` onboard formats 1–5 (255/256-byte sectors) can unlock editing and writes once `prepare-validation.bat` verifies link consistency (dual-mode models still require separate wired and wireless captures, while single-link models capture twice on their sole transport). The editor asks for confirmation when loading a validation folder for an unlisted mouse. Each session asks again the first time you preview DPI, save, restore or switch settings on that mouse. If you cancel the preview, you can still edit the draft. Reload to try the preview again. The button selector shows slot numbers when a physical layout is unavailable. The wizard also offers optional physical-button recording and automatically exports a redacted `contribution-report.md` via `lghub-lite-cli.exe report` with `unit_id` stripped (including read-only diagnostics on format 6/7 devices). Feel free to share `contribution-report.md` in issues or PRs; **never upload raw `.lghsnap` or `.lghbackup` files publicly**, as they contain your device `unit_id` and original settings.
 
 ## License and notices
 

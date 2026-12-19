@@ -79,21 +79,26 @@ public:
                             request.allow_mode_switch, request.active_dpi);
     }
 
-    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice& base, std::uint16_t expected,
+    std::optional<std::uint16_t> preview_dpi(const ConnectedDevice& base, std::optional<std::uint16_t> expected,
                                              std::uint16_t value, bool restoring) override {
+        bool submitted = false;
         try {
             HidDevice device(base.collection, base.index);
             try {
-                return device.set_runtime_dpi(base.snapshot, expected, value, restoring);
+                return device.set_runtime_dpi(base.snapshot, expected, value, restoring, &submitted);
             } catch (const Error& e) {
-                // 恢复可以用新会话重试。上次命令可能已生效，因此重试会先读取实际 DPI。
                 if (!restoring ||
                     (e.code != Errc::io && e.code != Errc::disconnected && e.code != Errc::timeout && e.code != Errc::protocol)) throw;
                 device.reconnect();
-                return device.set_runtime_dpi(base.snapshot, expected, value, true);
+                if (!submitted) return device.set_runtime_dpi(base.snapshot, expected, value, true, &submitted);
+                // 恢复可能已生效，固件还可能把目标取整。只读核实，无法精确确认时保留原错误。
+                const auto actual = device.read();
+                if (!same_save_baseline(base.snapshot, actual) || actual.current_dpi != value) throw;
+                return value;
             }
         } catch (const Error& e) {
-            if (!restoring || (e.code != Errc::disconnected && e.code != Errc::io && e.code != Errc::timeout)) throw;
+            if (!restoring || submitted ||
+                (e.code != Errc::disconnected && e.code != Errc::io && e.code != Errc::timeout)) throw;
             // 拔掉接收器或数据线后，只有同一只鼠标的另一连接可以继续恢复预览。
             const auto candidates = scan();
             const auto replacement = std::find_if(candidates.devices.begin(), candidates.devices.end(), [&](const auto& other) {

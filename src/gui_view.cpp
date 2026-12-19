@@ -860,6 +860,8 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
                 app.drag_origin = static_cast<int>(point.x);
                 SetCapture(hwnd);
                 app.select_dpi(hit->slot, app.draft->dpi.values[hit->slot]);
+                // 首次试用可能需要确认；打开模态框前释放捕获会同步结束拖动。
+                if (app.dragging < 0) return 0;
                 const auto edit = app.control(dpi_value_first + app.dragging);
                 SetFocus(edit);
                 caret_to_end(edit);
@@ -876,7 +878,7 @@ LRESULT CALLBACK canvas_proc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_P
                 }
                 app.drag_origin = x;
             }
-            if (message == WM_LBUTTONUP) {
+            if (message == WM_LBUTTONUP && app.dragging >= 0) {
                 caret_to_end(app.control(dpi_value_first + app.dragging));
                 ReleaseCapture();
             }
@@ -1401,7 +1403,8 @@ void Window::render() {
     update_tray_tip();
     if (!title) return;
     rendering = true;
-    const bool working = busy && !checking_profile;
+    // 普通轮询不打断编辑。一旦保存或切换已排队，立即锁定草稿，防止后续输入混入先前确认的请求。
+    const bool working = busy && (!checking_profile || after_preview);
     const auto issue = access_issue();
     const bool local = !working && draft && matches_latest();
     const bool editable = local && backend.writes_enabled();

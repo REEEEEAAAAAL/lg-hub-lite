@@ -171,6 +171,8 @@ struct Evidence {
 };
 /** 判断旧草稿能否继续使用。比较完整存储和运行选择，允许同一设备在两种已知连接之间切换。 */
 bool same_save_baseline(const Snapshot&, const Snapshot&);
+/** 验收开始前核对当前生效的用户配置、档位和运行值，确保临时修改后能按原选择恢复。 */
+void validate_active_profile(const Snapshot&);
 /** 校验两份捕获的连接方式、设备身份、能力及原始板载数据。 */
 void validate_captures(const Snapshot& wired, const Snapshot& second);
 /** second 为空时，按型号在第一份快照旁读取另一连接或同类连接重连后的快照。 */
@@ -200,6 +202,8 @@ struct SaveResult {
     std::filesystem::path backup;
     // 仅在事务验证成功或原配置已一致时携带真实读回；界面用它替换草稿基准。
     std::optional<Snapshot> verified_snapshot = {};
+    // 新建失败但读回确认停用页已被副本替换，目录仍是原始内容。
+    bool inactive_profile_changed = false;
 };
 class ConfigService {
     Device& device_;

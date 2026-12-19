@@ -24,7 +24,6 @@ class HidDevice : public Device {
     std::unique_ptr<Transport> transport_;
     std::unique_ptr<Protocol> protocol_;
     std::uint8_t onboard_ = 0;
-    Bytes read_sector(std::uint16_t, std::uint16_t);
     Snapshot read_snapshot_impl(bool supported_only);
 public:
     HidDevice(HidCollection collection, std::uint8_t index);
@@ -32,18 +31,20 @@ public:
     /** 仅供只读诊断，允许读取尚未支持的格式和端点。 */
     Snapshot read_diagnostic();
     /**
-     * 核对板载模式、生效槽位和 DPI 档位。已知配置沿用上次读取的板载字节，
+     * 核对设备身份、板载模式、生效槽位和 DPI 档位。已知配置沿用上次读取的板载字节，
      * 新槽位缺少缓存时才重新读取。调用方在写入前仍须核对完整板载数据。
      */
     std::optional<Snapshot> read_profile_change(const Snapshot& previous);
     /** 读取设备上报的电量百分比与充电状态。没有可用百分比时返回空值。 */
     std::optional<BatteryStatus> read_battery();
     /**
-     * 仅调整传感器 DPI，返回实际读回值。恢复时若原板载运行选择已被外部切换，返回空值。
-     * 恢复前发现当前值与上次读回不一致时，须核对整份板载存储才可撤销。
+     * 仅调整传感器 DPI，返回实际读回值。恢复时若运行选择或已确认的预览值被外部更改，返回空值。
+     * 仅在恢复未收到应答的预览时允许 expected 为空，此时须核对完整板载存储和运行读数。
+     * 可选的 submitted 在尝试发出命令前置为 true。调用方在本次恢复的所有连接间共享此标记，
+     * 以便区分可重试的前置读取失败与只能只读核实的写入中断。
      */
-    std::optional<std::uint16_t> set_runtime_dpi(const Snapshot& base, std::uint16_t expected, std::uint16_t value,
-                                                 bool restoring);
+    std::optional<std::uint16_t> set_runtime_dpi(const Snapshot& base, std::optional<std::uint16_t> expected,
+                                                 std::uint16_t value, bool restoring, bool* submitted = nullptr);
     ButtonInfo button_info();
     /** 按配对设备的型号选择实体按键提示，同一接收器 PID 可用于不同鼠标。 */
     const MouseModel* button_model();

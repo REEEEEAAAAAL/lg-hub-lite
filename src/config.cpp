@@ -32,6 +32,12 @@ struct ModelLookup {
     std::uint16_t wired_pid = 0, wireless_pid = 0;
 };
 
+/** 枚举去重和重连比对也会收到尚未验证的快照。相同的占位 ID 不能标识同一只鼠标。 */
+bool has_unit_id(const Identity& identity) {
+    return identity.unit_id.size() == 4 && std::any_of(identity.unit_id.begin(), identity.unit_id.end(),
+        [](auto byte) { return byte != 0 && byte != 0xff; });
+}
+
 /** 扫描 0x0003 的三组 16 位传输 PID，识别已知型号与通用鼠标可用链路，并检出互相矛盾的复合 ID。 */
 ModelLookup resolve_model(const Identity& identity) {
     ModelLookup result;
@@ -141,16 +147,18 @@ std::vector<std::uint16_t> enabled_profiles(const Snapshot& snapshot) {
 void set_profile_enabled(Snapshot& s, std::uint16_t sector, bool enabled) {
     const auto l = layout(s);
     require(sector > 0 && sector <= l.profiles, "Invalid profile directory slot");
+    // 在按偏移修改前校验整页长度、目录结构和原 CRC，避免对截断数据越界或把其他损坏重新封为有效。
+    (void)enabled_profiles(s);
     auto& directory = s.sectors.at(0);
+    require(valid_crc(directory), "Invalid profile directory CRC", Errc::unsupported);
     const auto offset = 4u * (sector - 1u);
     for (unsigned i = 0; i < offset; i += 4)
         require(be16(directory, i) != 0xffff, "Only the first unused directory slot can be appended");
     if (be16(directory, offset) == 0xffff) {
         require(enabled, "Profile directory slot does not exist");
-        // 固件可在第一个空槽提前结束目录。追加条目后把终止符移到下一项。
+        // 只写地址和启用位，再把终止符移到下一项。第四字节在不同设备上可为 FF 或 00，保留原值。
         directory[offset] = 0;
         directory[offset + 1] = static_cast<std::uint8_t>(sector);
-        directory[offset + 3] = 0;
         directory[offset + 4] = directory[offset + 5] = 0xff;
     } else {
         require(be16(directory, offset) == sector, "Unexpected profile directory address", Errc::unsupported);
@@ -162,8 +170,7 @@ void set_profile_enabled(Snapshot& s, std::uint16_t sector, bool enabled) {
 void validate_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_sector) {
     const auto l = layout(s);
     require(!damaged_sector || (*damaged_sector > 0 && *damaged_sector <= l.profiles), "Invalid damaged sector");
-    require(s.identity.unit_id.size() == 4 && std::any_of(s.identity.unit_id.begin(), s.identity.unit_id.end(),
-            [](auto b) { return b != 0 && b != 0xff; }), "Missing unique device identity", Errc::unsupported);
+    require(has_unit_id(s.identity), "Missing unique device identity", Errc::unsupported);
     require(s.identity.model_id.size() == 6 && !s.identity.firmware.empty(), "Incomplete device identity", Errc::unsupported);
     // 不能单凭接收器 PID 认可型号；身份由接收器后的 HID++ 设备读取。已收录和通用格式鼠标均须满足连接形态。
     const auto links = link_support(s.identity);
@@ -192,7 +199,8 @@ bool same_storage(const Snapshot& a, const Snapshot& b) {
 }
 bool same_device(const Identity& a, const Identity& b) {
     // 不同传输可能上报不同名称。可识别罗技传输 ID 集合的鼠标使用 model ID 与 unit ID 比对同一只鼠标。
-    if ((a.name != b.name && !link_support(a)) || a.unit_id != b.unit_id || a.model_id != b.model_id || a.model_id.size()!=6 ||
+    if (!has_unit_id(a) || a.unit_id != b.unit_id || (a.name != b.name && !link_support(a)) ||
+        a.model_id != b.model_id || a.model_id.size()!=6 ||
         a.firmware.empty() || a.firmware.size()!=b.firmware.size() || a.firmware.size()%16) return false;
     for (std::size_t offset=0;offset<a.firmware.size();offset+=16) {
         const auto& x=a.firmware; const auto& y=b.firmware;
@@ -346,9 +354,18 @@ Bytes apply_patch(const Snapshot& s, const Patch& patch) {
     seal(result);
     return result;
 }
+/** 验证向导和设备操作使用相同的准入条件。离线诊断仍可读取运行模式或能力信息不完整的配置。 */
+static void validate_device_snapshot(const Snapshot& s, std::optional<std::uint16_t> damaged_sector = {}) {
+    validate_snapshot(s, damaged_sector);
+    require(s.mode == 1 || s.mode == 2, "Unknown onboard memory mode", Errc::unsupported);
+    // 写入后必须能核对运行 DPI，0 和步长标记都不是档位值。
+    const auto& values = s.caps.dpi_values;
+    require(!values.empty() && std::all_of(values.begin(), values.end(), [](auto dpi) { return dpi && dpi < 0xe000; }),
+            "Invalid sensor DPI capabilities", Errc::unsupported);
+}
 void validate_captures(const Snapshot& wired, const Snapshot& second) {
-    validate_snapshot(wired);
-    validate_snapshot(second);
+    validate_device_snapshot(wired);
+    validate_device_snapshot(second);
     const auto links = link_support(wired.identity);
     require(links.has_value(), "Unsupported mouse model or connection", Errc::unsupported);
     const auto first = *links == LinkSupport::receiver_only ? Connection::wireless : Connection::wired;
@@ -364,7 +381,7 @@ void validate_captures(const Snapshot& wired, const Snapshot& second) {
 void Evidence::validate_for(const Snapshot& current, std::optional<std::uint16_t> damaged_sector) const {
     require(physical_layout_verified, "Physical button layout acceptance is missing", Errc::unsupported);
     validate_captures(wired, second);
-    validate_snapshot(current, damaged_sector);
+    validate_device_snapshot(current, damaged_sector);
     require(same_device(wired.identity, current.identity) && wired.caps == current.caps, "Device/firmware differs from validation evidence", Errc::unsupported);
 }
 /** 复用板载编码器判断字段是否合法，用于构建动作选择列表。实际写入另需验收证据。 */

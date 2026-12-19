@@ -219,6 +219,7 @@ inline constexpr UiText folderPicker{L"选择含有这只鼠标的两份设置�
 inline constexpr UiText backupPicker{L"选择要恢复的 LG Hub Lite 备份", L"Select an LG Hub Lite backup to restore"};
 inline constexpr UiText backupFilter{L"LG Hub Lite 快照和备份", L"LG Hub Lite snapshots and backups"};
 inline constexpr UiText closeLogitech{L"请关闭罗技配置软件后重新读取。", L"Close the Logitech configuration software, then reload."};
+inline constexpr UiText externalChangeKept{L"检测到外部调整，已保留鼠标当前设置并重新读取。", L"Kept external changes and reloaded the mouse settings."};
 inline constexpr UiText externalChange{L"设备配置已在外部变化。请重新读取并检查草稿。", L"Device settings changed externally. Reload and review your draft."};
 inline constexpr UiText mouseTimeout{L"鼠标连接中断或未响应。请唤醒鼠标或检查连接后重新读取。", L"The mouse disconnected or stopped responding. Wake it or check the connection, then reload."};
 inline constexpr UiText baselineStale{L"草稿基准待核实。请重新读取，配置变化后可放弃草稿并载入新配置。", L"Reload to verify the draft against the mouse. If the profile changed, discard the draft to load the new settings."};
@@ -236,7 +237,7 @@ inline constexpr UiText startFailed{L"无法启动操作。 ", L"Could not start
 inline constexpr UiText scanning{L"正在查找并读取鼠标……", L"Looking for mice and reading settings…"};
 inline constexpr UiText evidenceReadFailed{L"验证文件读取失败。 ", L"Could not read validation files. "};
 inline constexpr UiText previewFailed{L"DPI 预览失败。 ", L"DPI preview failed. "};
-inline constexpr UiText previewRestoreFailed{L"尚未恢复预览前的 DPI。 ", L"The previous DPI has not been restored. "};
+inline constexpr UiText previewRestoreFailed{L"原 DPI 恢复结果待核实。重新读取会再次尝试恢复。 ", L"DPI restore unverified. Reload to try recovery again. "};
 inline constexpr UiText previewRequested{L"请求预览 ", L"Requested "};
 inline constexpr UiText previewReadback{L" DPI，鼠标读回 ", L" DPI for preview. The mouse reported "};
 inline constexpr UiText dpiPeriod{L" DPI。", L" DPI."};
@@ -267,9 +268,10 @@ inline constexpr UiText savedThenDisconnected{L"设备已验证保存结果，�
 inline constexpr UiText profilesUpdated{L"已更新并核对板载配置列表。", L"Onboard profile list updated and verified."};
 inline constexpr UiText saveVerified{L"已写入鼠标并验证读回与生效状态。", L"Saved to mouse. Readback and active settings verified."};
 inline constexpr UiText alreadySaved{L"设备设置已一致。", L"The mouse already has these settings."};
+inline constexpr UiText unpublishedCopy{L"副本已写入停用槽位，配置列表未更改。请重新读取。", L"Copied to a disabled slot. Profile list unchanged. Reload the mouse."};
 inline constexpr UiText profilesUnchanged{L"配置列表未更改。请重新读取设备状态。", L"Profile list unchanged. Reload the mouse."};
 inline constexpr UiText saveFailedVerified{L"保存失败，已核对原配置。重新读取后可继续。", L"Save failed. The original profile was verified. Reload to continue."};
-inline constexpr UiText writtenUnverified{L"板载配置已写入，生效状态待核实。请重新读取。", L"Onboard profile written. Reload to verify the active settings."};
+inline constexpr UiText activationUnverified{L"已核对板载配置，生效状态待核实。请重新读取。", L"Onboard profile verified. Reload to verify the active settings."};
 inline constexpr UiText profilesUnverified{L"配置列表状态待核实。请重新读取。", L"Reload to verify the profile list."};
 inline constexpr UiText restoreUnverified{L"状态待核实。请重新读取，可在核实后选择恢复备份。", L"Reload to verify the device state before choosing a backup to restore."};
 inline constexpr UiText importFailed{L"无法载入所选验证文件。 ", L"Could not load the selected validation files. "};
@@ -287,7 +289,7 @@ inline constexpr UiText backUpFirst{L" 程序会先备份鼠标当前配置。",
 inline constexpr UiText removeProfile{L"删除配置", L"Remove profile"};
 inline constexpr UiText updatingProfiles{L"正在备份、更新并核对板载配置列表……", L"Backing up, updating, and verifying the onboard profile list…"};
 inline constexpr UiText folderPickerFailed{L"无法选择验证文件夹。 ", L"Could not select a validation folder. "};
-inline constexpr UiText confirmUnlistedWriteBody{L"”为未收录型号，将按通用兼容格式（1–5）写入。\n\n保存或恢复前会备份配置。切换档位会立即生效。确认继续操作这只鼠标吗？", L"” is an unlisted model. Writes use the compatible onboard format (1–5).\n\nSaving or restoring first backs up the profile. Stage changes take effect immediately. Continue with this mouse?"};
+inline constexpr UiText confirmUnlistedWriteBody{L"”为未收录型号，将按通用兼容格式（1–5）写入。\n\n保存或恢复前会备份配置。切换档位和试用 DPI 会立即生效。确认继续操作这只鼠标吗？", L"” is an unlisted model. Writes use the compatible onboard format (1–5).\n\nSaving or restoring first backs up the profile. Stage changes and DPI previews take effect immediately. Continue with this mouse?"};
 inline constexpr UiText confirmUnlistedWrite{L"首次写入未收录鼠标", L"First write to an unlisted mouse"};
 inline constexpr UiText continueAction{L"继续", L"Continue"};
 inline constexpr UiText useOnboard{L"使用鼠标的板载配置", L"Use onboard mode"};

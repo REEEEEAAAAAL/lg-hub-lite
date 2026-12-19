@@ -125,6 +125,7 @@ inline constexpr UiText restoring{L"正在从原始备份恢复并完整核对�
 inline constexpr Utf8Text restoreMismatch{"原始配置恢复后的完整扇区不一致", "Restored sectors differ from the original profile."};
 inline constexpr UiText errorDetails{L"错误详情见本地日志。", L"See the local log for error details."};
 inline constexpr UiText incomplete{L"本步未完成：", L"Step incomplete: "};
+inline constexpr UiText finishTrial{L"\r\n请唤醒鼠标后选择「恢复并结束」，核对原配置后再开始测试。", L"\r\nWake the mouse and select Restore and finish. Verify the original profile before starting another test."};
 inline constexpr UiText wakeRetry{L"\r\n若无线休眠，请移动鼠标唤醒，再重试或恢复。", L"\r\nIf the mouse is asleep, move it to wake it, then retry or restore."};
 inline constexpr UiText baselineSaved{L"基线和原始备份已保存。点击“应用本项”开始。", L"Baseline and original backup saved. Select Apply test to begin."};
 inline constexpr UiText allDone{L"本轮验收项目完成，原始配置已恢复。点击“恢复并结束”。", L"Tests complete. Original profile restored. Select Restore and finish."};
@@ -145,4 +146,5 @@ inline constexpr Utf8Text modelRequired{"此验收流程仅适用于 G502 X LIGH
 inline constexpr UiText acceptanceTitle{L"LG Hub Lite — 阶段二完整验收", L"LG Hub Lite — Onboard verification"};
 inline constexpr UiText next{L"恢复后下一项", L"Restore and continue"};
 inline constexpr UiText restoreFinish{L"恢复并结束", L"Restore and finish"};
+inline constexpr UiText exitUnrestored{L"原配置尚未核实。要保留备份并退出吗？请重新读取设备后再决定是否恢复。选择“否”返回验收窗口。", L"Restoration is unverified. Exit and keep the backup? Reload the mouse before deciding whether to restore. Select No to return to the test."};
 }

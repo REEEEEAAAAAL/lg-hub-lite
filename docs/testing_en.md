@@ -80,7 +80,7 @@ dpi 800 1500 2000 3300 5000 3 3
 button 1 key 6 3
 ```
 
-For `dpi`, list the five DPI values in order, using `0` for a disabled stage. Then specify the default stage index and the Shift stage index. Keep the original Shift index if the mouse has no DPI Shift.
+For `dpi`, list the five DPI values in order, using `0` for a disabled stage. Then specify the default stage index and the Shift stage index. The default stage and any supported Shift stage must point to enabled stages (indices 0–4). On a mouse without DPI Shift, copy the original `shift` value from `inspect`, even if it is `255`.
 
 | Action type | Value | Modifiers |
 | --- | --- | --- |
@@ -105,13 +105,17 @@ save <collection> <device index> <current snapshot> <patch file> <first snapshot
 restore <collection> <device index> <current snapshot> <original backup> <target profile sector> <first snapshot> <second snapshot> <validation file> [--use-onboard]
 ```
 
-1. Use `draft` to check the patch differences. Pass `--use-onboard` to explicitly allow switching from host mode to onboard mode. You can omit it if the mouse is already in onboard mode. Use `--dpi-slot` to specify the index of an enabled stage. To switch to an existing profile without editing it, include only `sector` in the patch.
+1. Use `draft` to check the patch differences. Pass `--use-onboard` to explicitly allow switching from host mode to onboard mode. You can omit it if the mouse is already in onboard mode. When disabling the active DPI stage, use `--dpi-slot` to select another enabled stage for the save. To switch to an existing profile without editing it, include only `sector` in the patch.
 2. Before saving, the CLI rereads the current configuration and saves the complete original snapshot to `%LOCALAPPDATA%\LGHubLite\backups`. It reads the backup back from disk and checks the device state again. If the saved configuration and active settings already match the requested values, the operation ends without changes.
-3. The CLI writes only the target profile sector. Once it verifies the written bytes against the draft, it activates the profile and checks the active settings. Keep the backup path for recovery.
+3. The CLI writes only the target profile sector. Before activating the profile, it verifies every sector byte for byte and checks that the mode, profile and DPI stage have stayed the same. Even when no write is needed, it checks the live DPI and the polling rate if available. Keep the backup path for recovery.
 4. Exit the program, power-cycle the mouse, and reconnect it. For wireless connections, also check the settings after unplugging and reinserting the receiver. Repeat the checks on each supported connection and measure the polling rate separately.
 5. To restore, run `restore` with a fresh snapshot and the original backup from the same mouse. The CLI backs up the current data first. It restores only the selected enabled profile sector, leaving the profile directory and macro storage intact. The target sector may have a damaged CRC, but the CLI still validates the backup, device identity, format, directory, and other sectors. After restoring, it checks the result against the original data byte for byte.
 
 If the mouse disconnects, a command times out, or the result is uncertain, keep the backup and reread the mouse. Check the stored bytes and active settings separately. A failed save or restore does not automatically retry the write or roll it back.
+
+If the reply to a DPI preview restore is lost, the app can only verify the result by reading it back. The device, stored settings, active profile and stage must still match, and the DPI must equal the original value exactly. If verification fails, check the current DPI first. Selecting **Reload** or **Discard draft** will attempt recovery again.
+
+Creating a profile writes and verifies the copy before updating the directory. An interrupted copy can change a disabled page while leaving the directory intact. Reload and inspect the mouse before trying again. Single-profile recovery only covers an enabled profile. It cannot repair a damaged directory, disabled page or multiple damaged pages.
 
 ## Native-action acceptance tests
 
@@ -121,7 +125,7 @@ If the mouse disconnects, a command times out, or the result is uncertain, keep 
 acceptance <collection> <device index> <wired snapshot> <wireless snapshot> <validation file> <new log path> [first test number] [last test number]
 ```
 
-The default run covers tests 1–27. Specify a range to retest selected cases. Follow the on-screen instructions and select **Apply test** to make the temporary change. The window restores the settings before moving to the next test or closing. Button, DPI, and polling-rate results are recorded in the log for that run. Add the checks you verified to `validation.txt` manually.
+The default run covers tests 1–27. Specify a range to retest selected cases. Follow the on-screen instructions and select **Apply test** to make the temporary change. If a test fails midway, select **Restore and finish** and verify the settings before starting a new run. Before advancing or closing, the window restores only the verified changes from that test and the original active selection. It stops if it finds other changes. Keep the backup and check the device. Select **Restore and finish** to try again, or close the window and confirm exit to log an incomplete restoration. The log records button, DPI and polling-rate results. Add the checks you verified to `validation.txt` manually.
 
 ## G502 X LIGHTSPEED hardware results
 

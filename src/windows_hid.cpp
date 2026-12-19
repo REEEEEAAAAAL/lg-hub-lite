@@ -1,6 +1,8 @@
 #include "lgh/windows.hpp"
 #include <windows.h>
 #include <setupapi.h>
+#include <tlhelp32.h>
+#include <cwctype>
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <cfgmgr32.h>
@@ -42,12 +44,14 @@ class WindowsTransport : public Transport {
         input_state_=InputState::idle;
     }
     DWORD transfer(Bytes& buffer, Clock::time_point deadline, const std::atomic_bool& cancel) {
-        if (cancel) throw Error(Errc::cancelled, "Cancelled");
         Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!event) io_error("CreateEvent");
         OVERLAPPED operation{};
         operation.hEvent = event;
         DWORD count = 0;
+        // WriteFile 可以同步完成。在提交前核对截止时间，不能只检查异步等待阶段。
+        if (cancel) throw Error(Errc::cancelled, "Cancelled");
+        if (Clock::now() >= deadline) throw Error(Errc::timeout, "HID write expired");
         BOOL done = WriteFile(file_, buffer.data(), static_cast<DWORD>(buffer.size()), &count, &operation);
         if (!done && GetLastError() != ERROR_IO_PENDING) io_error("WriteFile");
         if (!done) {
@@ -161,6 +165,22 @@ public:
         prepare_receive();
     }
 };
+}
+/** 查询瞬时进程列表，失败时报告错误。事务仍须用实际设备读回检测外部更改。 */
+bool conflicting_tools_running() {
+    auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    require(snapshot != INVALID_HANDLE_VALUE, "Cannot inspect conflicting processes", Errc::io);
+    struct Close { HANDLE handle; ~Close() { CloseHandle(handle); } } close{snapshot};
+    PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
+    require(Process32FirstW(snapshot, &entry) != FALSE, "Cannot enumerate processes", Errc::io);
+    do {
+        std::wstring name(entry.szExeFile);
+        std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        if (name == L"lghub.exe" || name == L"lghub_agent.exe" || name == L"lghub_system_tray.exe" ||
+            name == L"onboardmemorymanager.exe" || name == L"omm.exe" || name == L"lcore.exe") return true;
+    } while (Process32NextW(snapshot, &entry));
+    require(GetLastError() == ERROR_NO_MORE_FILES, "Incomplete process enumeration", Errc::io);
+    return false;
 }
 std::vector<HidCollection> enumerate_hid() {
     GUID guid{};

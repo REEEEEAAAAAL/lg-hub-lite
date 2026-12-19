@@ -141,6 +141,7 @@ struct Window {
     int drag_offset = 0, drag_origin = 0;
     std::optional<DpiPreview> queued_preview, preview_job, live_preview;
     bool unverified_preview = false;
+    bool preview_changed_externally = false;
     std::optional<std::uint16_t> profile_change_target;
     std::optional<POINT> pending_tray_menu;
     bool in_tray_menu = false;

@@ -36,8 +36,12 @@ struct EditorBackend {
     /** 空快照表示运行选择未变化。仅在请求电量时，使用同一端点会话另行读取百分比。 */
     virtual std::optional<Snapshot> read_profile_change(const ConnectedDevice&, std::optional<BatteryStatus>* battery) = 0;
     virtual SaveResult write(const WriteRequest&) = 0;
-    /** 返回运行 DPI 读回值；恢复时返回空值表示鼠标已切换到其他板载状态。 */
-    virtual std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::uint16_t expected,
+    /**
+     * 返回运行 DPI 读回值。只有恢复丢失回复的预览时可省略 expected；
+     * 恢复返回空值表示运行状态已被外部更改，不再覆盖鼠标的当前选择。
+     * 每次调用最多尝试一次 DPI 写入，丢失恢复应答时只允许重新读取并核实原值。
+     */
+    virtual std::optional<std::uint16_t> preview_dpi(const ConnectedDevice&, std::optional<std::uint16_t> expected,
                                                      std::uint16_t value, bool restoring) = 0;
     virtual Snapshot switch_runtime(const ConnectedDevice&, const Evidence&, std::uint16_t sector,
                                     std::optional<std::uint8_t> slot, bool allow_mode_switch) = 0;

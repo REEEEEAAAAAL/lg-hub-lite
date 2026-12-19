@@ -1,4 +1,5 @@
 #include "language_preference.hpp"
+#include "acceptance_trial.hpp"
 #include "guide_window.hpp"
 #include "guide_strings.hpp"
 #include <windows.h>
@@ -65,6 +66,7 @@ struct Session {
     std::filesystem::path log_path;
     std::ofstream log;
     std::optional<Snapshot> baseline;
+    std::optional<Snapshot> trial;
     UiLocale tr;
     std::vector<Case> tests=cases(tr);
     std::size_t current=0;
@@ -74,9 +76,9 @@ struct Session {
     std::jthread worker;
     std::map<HANDLE,bool> devices;
     std::map<HANDLE,Bytes> preparsed;
-    bool busy=false,dirty=false,passed=false,active=false,close_requested=false,shift_down=false,shift_checked=false,key_down=false,key_released=false,unexpected=false;
+    bool busy=false,passed=false,active=false,close_requested=false,shift_down=false,shift_checked=false,key_down=false,key_released=false,unexpected=false;
     std::uint8_t modifiers=0,spy_feature=0,onboard_feature=0;
-    bool spy_owned=false;
+    bool spy_owned=false,restore_pending=false;
     unsigned pass_count=0,first_case=1,last_case=functional_cases,press_count=0;
     bool button_held=false,transition_failed=false;
     CycleStep cycle_step=CycleStep::first;
@@ -98,6 +100,13 @@ struct Session {
     std::string runtime(const Snapshot& s) const {
         return "profile="+std::to_string(s.active_sector)+" slot="+std::to_string(s.dpi_index)+" dpi="+std::to_string(s.current_dpi);
     }
+    /**
+     * 首次读取失败可以重试。一旦本项开始，哪怕只开启过临时按键报告，也须先恢复。
+     * 先判断 busy，避免在设备线程更新 trial 时读取它。按钮和已排队的命令共用此条件。
+     */
+    bool can_apply() const {
+        return !busy && !active && !trial && !restore_pending && current<last_case;
+    }
     void show() {
         std::wstring body=tr(guide::acceptanceHeading);
         if(current<last_case) {
@@ -114,7 +123,7 @@ struct Session {
         body+=L"\r\n\r\n"+status;
         SetWindowTextW(text,body.c_str());
         SetWindowTextW(apply,baseline ? tr(guide::apply) : tr(guide::wakeReload));
-        EnableWindow(apply,!busy && !active && current<last_case);
+        EnableWindow(apply,can_apply());
         const bool automatic=current<last_case && (test().kind==Kind::key || test().kind==Kind::mouse || test().kind==Kind::media || test().kind==Kind::rate);
         const bool cycle=current<last_case && test().kind==Kind::dpi_restored;
         SetWindowTextW(inspect,cycle ? tr(guide::prepareSecond) : tr(guide::check));
@@ -157,6 +166,7 @@ struct Session {
             HidDevice device(collection,index); require(!device.conflicts_running(),tr(guide::quitTools),Errc::conflict);
             auto snapshot=device.read(); evidence.validate_for(snapshot); require(snapshot.mode==1,tr(guide::requireOnboard));
             require(same_storage(evidence.wired,snapshot),tr(guide::verifyBaseline),Errc::conflict);
+            validate_active_profile(snapshot);
             FileBackups backups(backup_directory()); auto path=backups.persist(snapshot);
             write("BASELINE_BACKUP "+path.filename().string());
             spy_feature=device.button_info().feature;
@@ -164,7 +174,7 @@ struct Session {
         });
     }
     void start() {
-        dirty=true; active=false; passed=false; shift_down=false; shift_checked=false; key_down=false; key_released=false;
+        active=false; passed=false; shift_down=false; shift_checked=false; key_down=false; key_released=false;
         modifiers=0; unexpected=false; motion_start.reset(); last_motion.reset(); motion_count=0;
         press_count=0; button_held=false; transition_failed=false;
         cycle_step=CycleStep::first; trace_start=Clock::now();
@@ -172,9 +182,12 @@ struct Session {
         status=tr(guide::applying);
         launch([this] {
             HidDevice device(collection,index); FileBackups backups(backup_directory()); ConfigService service(device,backups);
-            auto fresh=device.read();
-            require(same_storage(*baseline,fresh),tr(guide::restoreOriginal),Errc::conflict);
-            const auto c=test(); SaveResult saved{SaveState::unchanged,"",{}};
+            auto initial=device.read();
+            require(same_storage(*baseline,initial),tr(guide::restoreOriginal),Errc::conflict);
+            const auto c=test();
+            trial=std::move(initial);
+            auto& fresh=*trial;
+            auto record=[&](SaveResult saved) { fresh=verified_trial_result(std::move(saved)); };
             if(c.kind==Kind::shift || c.kind==Kind::settings || c.kind==Kind::dpi_slots || c.kind==Kind::dpi_restored) {
                 Patch p; p.sector=1; DpiPatch dpi{};
                 const auto& raw=baseline->sectors.at(1);
@@ -182,35 +195,30 @@ struct Session {
                 dpi.default_index=c.kind==Kind::settings ? 2:3; dpi.shift_index=0;
                 if(c.kind==Kind::settings) dpi.values[3]=3350;
                 if(c.kind==Kind::dpi_slots || c.kind==Kind::dpi_restored) dpi.values[4]=0;
-                p.dpi=dpi; saved=service.save(fresh,p,evidence);
-                require(saved.state==SaveState::success || saved.state==SaveState::unchanged,saved.detail);
-                fresh=device.read();
+                p.dpi=dpi;
+                // 删去末档的用例从第四档开始，即使用户刚好切到末档也显式指定替代档。
+                record(service.save(fresh,p,evidence,false,dpi.default_index));
                 if(c.kind==Kind::dpi_restored) {
-                    saved=service.restore(fresh,*baseline,evidence,1);
-                    require(saved.state==SaveState::success || saved.state==SaveState::unchanged,saved.detail);
-                    fresh=device.read();
+                    record(service.restore(fresh,*baseline,evidence,1));
                     write("REGRESSION deleted last DPI slot then restored all five via production save/restore");
                 }
             }
-            if(c.binding) saved=service.trial_binding(fresh,static_cast<std::uint16_t>(c.sector),c.button_slot,*c.binding,evidence);
-            else if(c.kind==Kind::rate) { Patch p; p.sector=1; p.rate_hz=c.rate; saved=service.save(fresh,p,evidence); }
-            else if(c.kind==Kind::profile) { Patch p; p.sector=static_cast<std::uint16_t>(c.sector); saved=service.save(fresh,p,evidence); }
-            require(saved.state==SaveState::success || saved.state==SaveState::unchanged,saved.detail);
-            auto after=device.read();
+            if(c.binding) record(service.trial_binding(fresh,static_cast<std::uint16_t>(c.sector),c.button_slot,*c.binding,evidence));
+            else if(c.kind==Kind::rate) { Patch p; p.sector=1; p.rate_hz=c.rate; record(service.save(fresh,p,evidence)); }
+            else if(c.kind==Kind::profile) { Patch p; p.sector=static_cast<std::uint16_t>(c.sector); record(service.save(fresh,p,evidence)); }
             const auto start_dpi=c.kind==Kind::settings ? 2:c.start_dpi;
-            if(after.active_sector!=c.sector || after.dpi_index!=start_dpi) {
+            if(fresh.active_sector!=c.sector || fresh.dpi_index!=start_dpi) {
                 Patch p; p.sector=static_cast<std::uint16_t>(c.sector);
-                saved=service.save(after,p,evidence,false,static_cast<std::uint8_t>(start_dpi));
-                require(saved.state==SaveState::success || saved.state==SaveState::unchanged,saved.detail); after=device.read();
+                record(service.save(fresh,p,evidence,false,static_cast<std::uint8_t>(start_dpi)));
             }
-            require(after.active_sector==c.sector && after.dpi_index==start_dpi,tr(guide::wrongStart)+runtime(after));
+            require(fresh.active_sector==c.sector && fresh.dpi_index==start_dpi,tr(guide::wrongStart)+runtime(fresh));
             if(c.kind==Kind::dpi_restored) {
-                onboard_feature=after.feature_indices.at(0x8100);
+                onboard_feature=fresh.feature_indices.at(0x8100);
                 spy_owned=true;
                 device.set_button_reports(spy_feature,true);
                 write("BUTTON_REPORTS enabled for cycle trace");
             }
-            write("APPLIED case="+std::to_string(current)+" "+runtime(after)); Outcome r; r.snapshot=after; r.applied=true; return r;
+            write("APPLIED case="+std::to_string(current)+" "+runtime(fresh)); Outcome r; r.snapshot=fresh; r.applied=true; return r;
         });
     }
     void read_result() {
@@ -231,7 +239,11 @@ struct Session {
             return;
         }
         status=tr(guide::reading);
-        launch([this] { HidDevice d(collection,index); Outcome r; r.snapshot=d.read(); return r; });
+        launch([this] {
+            HidDevice d(collection,index); Outcome r; r.snapshot=d.read();
+            require(trial && same_storage(*trial,*r.snapshot),tr(guide::restoreOriginal),Errc::conflict);
+            return r;
+        });
     }
     void inspect_click() {
         if(!active || passed) return;
@@ -244,26 +256,17 @@ struct Session {
         }
     }
     void restore(bool closing) {
-        close_requested=closing; active=false; status=tr(guide::restoring);
+        close_requested=closing; active=false; restore_pending=true; status=tr(guide::restoring);
         launch([this] {
-            HidDevice d(collection,index); FileBackups b(backup_directory()); ConfigService service(d,b);
-            auto fresh=d.read();
-            for(auto sector:enabled_profiles(*baseline)) {
-                if(fresh.sectors.at(sector)==baseline->sectors.at(sector)) continue;
-                // 恢复是明确操作；若前次重新进入板载模式中断，可恢复到本轮已确认的板载基线。
-                const auto result=service.restore(fresh,*baseline,evidence,sector,true);
-                require(result.state==SaveState::success || result.state==SaveState::unchanged,result.detail);
-                fresh=d.read();
-            }
-            Patch p; p.sector=baseline->active_sector;
-            auto result=service.save(fresh,p,evidence,true,baseline->dpi_index);
-            require(result.state==SaveState::success || result.state==SaveState::unchanged,result.detail);
-            auto final=d.read(); require(same_storage(*baseline,final),tr(guide::restoreMismatch));
+            HidDevice d(collection,index); FileBackups b(backup_directory());
             if(spy_owned) {
+                // 配置发生冲突也要结束本轮临时报告，但不能操作接收器槽位上的另一只鼠标。
+                require(same_device(baseline->identity,d.read().identity),tr(guide::restoreMismatch),Errc::conflict);
                 d.set_button_reports(spy_feature,false);
                 spy_owned=false;
                 write("BUTTON_REPORTS disabled");
             }
+            auto final=restore_acceptance_trial(d,b,evidence,*baseline,*trial,static_cast<std::uint16_t>(test().sector));
             write("RESTORED case="+std::to_string(current)); Outcome r; r.restored=true; r.snapshot=final; return r;
         });
     }
@@ -279,12 +282,12 @@ struct Session {
                 MultiByteToWideChar(CP_UTF8,0,result->error.c_str(),-1,message.data(),size);
                 message.resize(static_cast<std::size_t>(size-1));
             } else message=tr(guide::errorDetails);
-            status=tr(guide::incomplete)+message+tr(guide::wakeRetry);
+            status=tr(guide::incomplete)+message+tr(trial ? guide::finishTrial : guide::wakeRetry);
             active=false; close_requested=false; show(); return;
         }
         if(result->initial) { baseline=*result->snapshot; status=tr(guide::baselineSaved); }
         else if(result->restored) {
-            dirty=false; active=false;
+            active=false; restore_pending=false; trial.reset();
             if(close_requested) { write("END passed="+std::to_string(pass_count)+"/"+std::to_string(total())+" restored=yes"); DestroyWindow(window); return; }
             ++current; passed=false;
             if(current==last_case) { status=tr(guide::allDone); }
@@ -472,10 +475,13 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
     try {
         switch(message) {
         case WM_COMMAND:
-            if(LOWORD(w)==apply_id && !session->busy) { if(session->baseline) session->start(); else session->initialize(); }
+            if(LOWORD(w)==apply_id && session->can_apply()) { if(session->baseline) session->start(); else session->initialize(); }
             if(LOWORD(w)==inspect_id && !session->busy) session->inspect_click();
             if(LOWORD(w)==next_id && session->passed && !session->busy) session->restore(false);
-            if(LOWORD(w)==finish_id) SendMessageW(window,WM_CLOSE,0,0);
+            if(LOWORD(w)==finish_id && !session->busy) {
+                if(session->trial) session->restore(true);
+                else SendMessageW(window,WM_CLOSE,0,0);
+            }
             return 0;
         case complete_message: session->completed(std::unique_ptr<Outcome>(reinterpret_cast<Outcome*>(l))); return 0;
         case WM_DPICHANGED: if(session->frame) session->frame->handle_dpi_changed(w,l); return 0;
@@ -483,7 +489,16 @@ LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM w,LPARAM l) {
         case WM_APPCOMMAND: return TRUE; // 测试窗口消费媒体命令，避免转交其他应用；只以原始 HID 报告判定通过。
         case WM_CLOSE:
             if(session->busy) { session->close_requested=true; return 0; }
-            if(session->dirty) { session->restore(true); return 0; }
+            // 恢复被外部修改或断连阻止时，关闭窗口不再隐式重试写入。
+            if(session->restore_pending) {
+                if(MessageBoxW(window,session->tr(guide::exitUnrestored),session->tr(guide::acceptanceTitle),
+                               MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES) {
+                    session->write("END restored=no");
+                    DestroyWindow(window);
+                }
+                return 0;
+            }
+            if(session->trial) { session->restore(true); return 0; }
             session->write("END passed="+std::to_string(session->pass_count)+"/"+std::to_string(session->total())+" restored=yes");
             DestroyWindow(window); return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -521,6 +536,6 @@ int run_acceptance(const HidCollection& collection,std::uint8_t index,const Evid
         frame.dispatch(message);
     }
     if(session.worker.joinable()) session.worker.join();
-    return session.pass_count==session.total() && !session.dirty ? 0:1;
+    return session.pass_count==session.total() && !session.trial ? 0:1;
 }
 }

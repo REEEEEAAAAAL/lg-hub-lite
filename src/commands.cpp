@@ -1,4 +1,5 @@
 #include "lgh/core.hpp"
+#include <charconv>
 #include <fstream>
 #include <sstream>
 #include <set>
@@ -8,11 +9,12 @@ namespace {
 unsigned number(std::istream& stream, unsigned max) {
     std::string token;
     require(static_cast<bool>(stream >> token), "Missing numeric field");
-    require(!token.empty() && token.find_first_not_of("0123456789") == std::string::npos, "Numbers must be decimal integers");
-    std::size_t end = 0;
-    auto value = std::stoul(token, &end);
-    require(end == token.size() && value <= max, "Numeric field outside range");
-    return static_cast<unsigned>(value);
+    unsigned value = 0;
+    const auto end = token.data() + token.size();
+    const auto [ptr, error] = std::from_chars(token.data(), end, value);
+    require(error != std::errc::invalid_argument && ptr == end, "Numbers must be decimal integers");
+    require(error == std::errc{} && value <= max, "Numeric field outside range");
+    return value;
 }
 Action action(std::istream& stream) {
     std::string kind; require(static_cast<bool>(stream >> kind), "Missing action kind");
@@ -55,7 +57,8 @@ Patch read_patch(const std::filesystem::path& path) {
             DpiPatch dpi{};
             for (auto& value : dpi.values) value = static_cast<std::uint16_t>(number(stream, 65535));
             dpi.default_index = static_cast<std::uint8_t>(number(stream, 4));
-            dpi.shift_index = static_cast<std::uint8_t>(number(stream, 4));
+            // 没有 DPI Shift 的设备可能保存 0xff。由 apply_patch 按设备能力核对原字节或有效档位。
+            dpi.shift_index = static_cast<std::uint8_t>(number(stream, 255));
             patch.dpi = dpi;
         } else if (verb == "button") {
             auto index = number(stream, 15);

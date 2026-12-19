@@ -17,7 +17,11 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
     static const std::atomic_bool never_cancel{false};
     const auto& stop = cancel ? *cancel : never_cancel;
     if (stop) throw Error(Errc::cancelled, "Cancelled");
-    const auto deadline = Clock::now() + timeout;
+    if (timeout <= std::chrono::milliseconds::zero()) throw Error(Errc::timeout, "HID++ request expired");
+    const auto start = Clock::now();
+    require(timeout <= std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - start),
+            "HID++ timeout exceeds clock range");
+    const auto deadline = start + timeout;
     // 使用用户态软件 ID 8..15，避开驱动常用的 1；轮换以区分延迟响应。
     const auto address = static_cast<std::uint8_t>((function << 4) | next_id_);
     next_id_ = static_cast<std::uint8_t>(next_id_ == 15 ? 8 : next_id_ + 1);
@@ -29,6 +33,9 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
     try {
         // Windows HID 的首条接收须先就绪，再发请求；不能依赖回复到达后的临时 ReadFile。
         transport_.prepare_receive();
+        // 调度暂停或取消可能发生在准备接收期间。此时不能再把过期的命令交给设备。
+        if (stop) throw Error(Errc::cancelled, "Cancelled");
+        if (Clock::now() >= deadline) throw Error(Errc::timeout, "HID++ request expired");
         transport_.send(request, deadline, stop);
     }
     catch (const Error& e) { usable_ = false; throw Error(e.code, context + e.what()); }
@@ -39,9 +46,15 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
         try { response = transport_.receive(deadline, stop); }
         catch (const Error& e) { usable_ = false; throw Error(e.code, context + e.what()); }
         catch (...) { usable_ = false; throw; }
-        if (response.size() < 7 || (response[0] != 0x10 && response[0] != 0x11) || response[1] != device_)
+        if (response.size() < 4 || (response[0] != 0x10 && response[0] != 0x11) || response[1] != device_)
             continue;
-        if ((response[2] == 0xff || response[2] == 0x8f) && response[3] == feature && response[4] == address) {
+        const bool error = response.size() >= 5 && (response[2] == 0xff || response[2] == 0x8f) &&
+                           response[3] == feature && response[4] == address;
+        if (!error && (response[2] != feature || response[3] != address)) continue;
+        // 一旦报头已匹配当前命令，残缺的应答或错误帧都不能当作无关通知跳过。
+        const std::size_t size = response[0] == 0x10 ? 7 : 20;
+        if (response.size() < size) { usable_ = false; throw Error(Errc::protocol, context + "Truncated HID++ response"); }
+        if (error) {
             // HID++ 1.0 的 UNKNOWN_DEVICE 表示接收器当前无法路由到鼠标，
             // 常见于休眠/重连。让调用方重新建立会话，不能自动重发写命令。
             if(response[2]==0x8f && response[5]==8) {
@@ -50,9 +63,6 @@ Bytes Protocol::call(std::uint8_t feature, std::uint8_t function, std::span<cons
             }
             throw Error(Errc::protocol, context + (response[2]==0x8f ? "HID++ 1.0 error " : "HID++ 2.0 error ") + std::to_string(response[5]));
         }
-        if (response[2] != feature || response[3] != address) continue;
-        const std::size_t size = response[0] == 0x10 ? 7 : 20;
-        if (response.size() < size) { usable_ = false; throw Error(Errc::protocol, "Truncated HID++ response"); }
         return Bytes(response.begin() + 4, response.begin() + static_cast<std::ptrdiff_t>(size));
     }
     // 超时后响应可能仍在设备/驱动队列中；禁止继续使用会话直至关闭句柄并重连。
@@ -73,6 +83,10 @@ Bytes read_memory_sector(Protocol& protocol, std::uint8_t feature, std::uint16_t
                                        static_cast<std::uint8_t>(start >> 8), static_cast<std::uint8_t>(start)};
         auto reply = protocol.call(feature, 5, args);
         require(reply.size() == 16, "Short sector response", Errc::protocol);
+        // 末块会再次读取已返回过的字节。两份不一致时不能用后一次覆盖前一次，
+        // 否则恰好通过 CRC 的拼接数据可能被误用作写入基准或备份。
+        require(std::equal(data.begin() + start, data.begin() + offset, reply.begin()),
+                "Inconsistent overlapping sector reads", Errc::protocol);
         std::copy(reply.begin(), reply.end(), data.begin() + start);
     }
     return data;
@@ -95,6 +109,7 @@ std::optional<unsigned> Protocol::observe_button(const ButtonInfo& info, unsigne
                                                  const std::function<void()>& ready, const std::atomic_bool& cancel) {
     require(seconds > 0 && seconds <= 60, "Observation duration must be 1..60 seconds");
     require(info.feature && info.count && info.count <= 16, "Invalid physical button metadata");
+    if (cancel) throw Error(Errc::cancelled, "Cancelled");
     // 开始命令的回复与按键通知共用输入队列。先完成命令，再清除准备阶段的点击，最后提示用户。
     if (enable_reports) {
         try { call(info.feature, 1); }
@@ -106,6 +121,8 @@ std::optional<unsigned> Protocol::observe_button(const ButtonInfo& info, unsigne
     std::exception_ptr failure;
     try {
         transport_.discard_input();
+        // 等待开启应答时用户可能已关闭引导窗口。跳过提示，仍须走下面的关闭报告流程。
+        if (cancel) throw Error(Errc::cancelled, "Cancelled");
         ready();
         const auto deadline = Clock::now() + std::chrono::seconds(seconds);
         ButtonPressTracker tracker;
